@@ -1350,6 +1350,10 @@ class SimulateTakeOff():
     # Store ROI for diagnostics
     self.roi[t_idx] = roi
 
+    # DEBUG: print ROI for the first 10 calendar years of the simulation
+    if self.index_to_time(t_idx) < self.t_start + 10:
+      print(f"Year {self.index_to_time(t_idx):.1f} – ROI: {roi:.3e}")
+
     # Determine growth regime
     self.rampup[t_idx] = roi >= self.roi_ramp_threshold
     self.cooldown[t_idx] = self.cooldown_enabled and (roi <= self.roi_cool_threshold)
