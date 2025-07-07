@@ -173,9 +173,7 @@ class SimulateTakeOff():
       roi_min_cost_threshold = 1e6,
       ):
 
-    # Default simulation start year moved from 2022 to 2025 so that the
-    # underlying timeline and the plots do not require a manual shift.
-    if t_start is None: t_start = get_option('t_start', 2025)
+    if t_start is None: t_start = get_option('t_start', 2022)
     if t_end   is None: t_end   = get_option('t_end',   2100)
     if t_step  is None: t_step  = get_option('t_step',  0.1)
 
@@ -602,9 +600,6 @@ class SimulateTakeOff():
           self.automate_tasks(t_idx)
           self.production(t_idx)
           
-          if t_idx > 0:
-            self.delta_tasks_accumulator += self.frac_tasks_automated_goods[t_idx] - self.frac_tasks_automated_goods[t_idx-1]
-          
           # Only compute ROI at yearly intervals; otherwise keep previous value
           if t_idx > 0:
             if self._should_calculate_roi(t_year):
@@ -614,7 +609,6 @@ class SimulateTakeOff():
               print(
                   f"Year {int(round(t_year))}: ROI = {self.roi_value[t_idx]:.3f} | ΔTasks = {self.delta_tasks[t_idx]*100:.2f}%"
               )
-              self.delta_tasks_accumulator = 0.0
             else:
               # Propagate previous ROI-related values so arrays stay aligned
               self.roi_value[t_idx]     = self.roi_value[t_idx-1]
@@ -712,7 +706,6 @@ class SimulateTakeOff():
     self.initialize_rnd_state()
     self.initialize_total_inputs()
     self.initialize_fractional_inputs()
-    self.delta_tasks_accumulator = 0.0
 
   def initialize_rnd_state(self):
 
@@ -1529,8 +1522,22 @@ class SimulateTakeOff():
       self.present_value[0] = 0.0
       return
 
-    # Calculate change in tasks automated since last year
-    self.delta_tasks[t_idx] = self.delta_tasks_accumulator
+    # Calculate change in tasks automated using _automation_delta for consecutive years
+    current_year = self.index_to_time(t_idx)
+    prev_year = current_year - 1
+    
+    # Use _automation_delta to compute change in automation percentage between consecutive years
+    # Convert from percentage to fraction (divide by 100)
+    try:
+      # Only calculate for years up to 2040 as requested
+      if current_year <= 2040:
+        delta_percent = self._automation_delta(prev_year, current_year, sector='goods')
+        self.delta_tasks[t_idx] = delta_percent / 100.0  # Convert percentage to fraction
+      else:
+        self.delta_tasks[t_idx] = 0.0
+    except ValueError:
+      # Year outside simulation range
+      self.delta_tasks[t_idx] = 0.0
     
     # Calculate economic value created by new automation
     # ΔV_t = labour_share_of_GWP * GWP[t-1] * ΔTasks
@@ -2330,6 +2337,57 @@ class SimulateTakeOff():
 
     raise ValueError(f"Unsupported type for time-series parameter: {type(param)}")
 
+  ###########################################################################
+  # Automation change utilities
+
+  def _automation_percent(self, t_year, sector='goods'):
+    """Return percentage of tasks automated at calendar year *t_year*.
+
+    Parameters
+    ----------
+    t_year : int or float
+        Calendar year within the simulated period.
+    sector : {'goods', 'rnd'}
+        Select which automation series to use.
+    """
+    idx = self.time_to_index(t_year)
+    # Use state_list_len during simulation, n_timesteps after simulation is complete
+    max_idx = getattr(self, 'n_timesteps', self.state_list_len)
+    if idx < 0 or idx >= max_idx:
+      raise ValueError(f"Year {t_year} is outside the simulated range {self.t_start}–{self.t_end}")
+
+    if sector == 'goods':
+      frac = self.frac_tasks_automated_goods[idx]
+    elif sector == 'rnd':
+      frac = self.frac_tasks_automated_rnd[idx]
+    else:
+      raise ValueError("sector must be 'goods' or 'rnd'")
+
+    return float(frac) * 100.0
+
+  def _automation_delta(self, t1, t2, sector='goods'):
+    """Compute change in automation percentage between *t1* and *t2* (in years)."""
+    return self._automation_percent(t2, sector) - self._automation_percent(t1, sector)
+
+  def yearly_automation_changes(self, sector='goods'):
+    """Return a Pandas Series with year-on-year changes in automation percentage.
+
+    The Series index corresponds to the starting calendar year *y* and the value
+    is Δ automation % between *y* and *y+1*.
+    """
+    start_year = int(np.ceil(self.t_start))
+    end_year = int(np.floor(self.t_end))
+
+    changes = {}
+    for y in range(start_year, end_year):
+      try:
+        changes[y] = self._automation_delta(y, y + 1, sector)
+      except ValueError:
+        # Year outside simulation range – skip
+        continue
+
+    return pd.Series(changes, name=f'delta_automation_{sector}')
+
 if __name__ == "__main__":
   # Handle CLI arguments
   parser = init_cli_arguments()
@@ -2349,6 +2407,16 @@ if __name__ == "__main__":
 
   model.run_simulation()
 
+  # -------------------------------------------------
+  # Summary: year-on-year automation changes (goods & R&D)
+  # -------------------------------------------------
+  END_YEAR = 2040
+  print(f"\nYear-on-year change in automation percentage (goods sector, up to {END_YEAR}):")
+  print(model.yearly_automation_changes('goods').loc[:END_YEAR])
+
+  print(f"\nYear-on-year change in automation percentage (R&D sector, up to {END_YEAR}):")
+  print(model.yearly_automation_changes('rnd').loc[:END_YEAR])
+
   # ----------------------------
   # Plot customisation settings
   # ----------------------------
@@ -2356,7 +2424,7 @@ if __name__ == "__main__":
   # dedicated plot styling: only show every 5 calendar years on the x-axis and
   # truncate all figures at (calendar) year 2050.
   updated_conservative = (title == 'updated_conservative')
-  _YEAR_SHIFT = 0  # No shift required – simulation timeline starts at 2025
+  _YEAR_SHIFT = 3  # All existing plots display years shifted by +3
   _PLOT_CAP_YEAR = 2100
   _PLOT_CAP_X = _PLOT_CAP_YEAR - _YEAR_SHIFT  # coordinate after shift
 
@@ -2380,7 +2448,7 @@ if __name__ == "__main__":
   # Plot things
   # -------------------------------------------------------------------------
   # Plot things
-  model.plot('gwp', year_shift=_YEAR_SHIFT)
+  model.plot('gwp', year_shift=0)
   # Label the main GWP curve for the legend
   if plt.gca().lines:
     plt.gca().lines[0].set_label('GWP')
@@ -2422,7 +2490,7 @@ if __name__ == "__main__":
   # Shift x-axis labels
   import matplotlib.ticker as _mticker
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
   # Y-axis: ticks every 5 percentage points
   ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
@@ -2459,7 +2527,7 @@ if __name__ == "__main__":
     ymax = ax.get_ylim()[1]
     ax.set_ylim(bottom=ymin, top=ymax)
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
   if len(x) > 0:
     ax.set_xlim(left=x[0])
@@ -2486,7 +2554,7 @@ if __name__ == "__main__":
   model._plot_vlines()
 
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
   # Use 2-year ticks to avoid crowded labels
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(2))
   plt.legend()
@@ -2509,7 +2577,7 @@ if __name__ == "__main__":
     model._plot_vlines()
 
     ax = plt.gca()
-    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
     ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
     plt.legend()
     plt.title('Largest training run yearly growth rate')
