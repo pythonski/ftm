@@ -163,20 +163,19 @@ class SimulateTakeOff():
       cooldown_window = 2,
       cooldown_enabled = True,
 
-      # ROI-based regime switching -------------------------------
-      # Projected cash-flow window (years) to evaluate training ROI
-      roi_time_window = 5,
-      # Fraction of the extra economic value that the model owner can capture
-      capture_share = 0.5,
-      # Annual discount rate used for present-value calculations
-      roi_discount_rate = 0.03,
-      # ROI threshold above which we enter the ramp-up regime
-      roi_ramp_threshold = 1.2,
-      # ROI threshold below which we enter the cool-down regime
-      roi_cool_threshold = 0.9,
+      # ROI-based regime switching parameters
+      roi_switching_enabled = True,
+      roi_capture_share = 0.3,
+      roi_window = 3,
+      roi_discount_rate = 0.05,
+      roi_rampup_threshold = 1.2,
+      roi_cooldown_threshold = 0.9,
+      roi_min_cost_threshold = 1e6,
       ):
 
-    if t_start is None: t_start = get_option('t_start', 2022)
+    # Default simulation start year moved from 2022 to 2025 so that the
+    # underlying timeline and the plots do not require a manual shift.
+    if t_start is None: t_start = get_option('t_start', 2025)
     if t_end   is None: t_end   = get_option('t_end',   2100)
     if t_step  is None: t_step  = get_option('t_step',  0.1)
 
@@ -448,8 +447,12 @@ class SimulateTakeOff():
     # Cool-down phase indicator (mirrors ramp-up but for slow automation periods)
     self.state_def.cooldown = self.state_var(dtype=bool)
 
-    # Return-on-investment for training compute
-    self.state_def.roi = self.state_var()
+    # ROI-based regime switching state variables
+    self.state_def.roi_value = self.state_var()
+    self.state_def.training_cost = self.state_var()
+    self.state_def.delta_tasks = self.state_var()
+    self.state_def.delta_value = self.state_var()
+    self.state_def.present_value = self.state_var()
 
   def create_simulation_state_total_input(self):
     self.state_def.capital = self.state_var()
@@ -598,6 +601,27 @@ class SimulateTakeOff():
             self.reinvest_output_in_inputs(t_idx)
           self.automate_tasks(t_idx)
           self.production(t_idx)
+          
+          if t_idx > 0:
+            self.delta_tasks_accumulator += self.frac_tasks_automated_goods[t_idx] - self.frac_tasks_automated_goods[t_idx-1]
+          
+          # Only compute ROI at yearly intervals; otherwise keep previous value
+          if t_idx > 0:
+            if self._should_calculate_roi(t_year):
+              # Full year elapsed – compute fresh ROI
+              self.calculate_roi(t_idx)
+              # Print the newly computed ROI
+              print(
+                  f"Year {int(round(t_year))}: ROI = {self.roi_value[t_idx]:.3f} | ΔTasks = {self.delta_tasks[t_idx]*100:.2f}%"
+              )
+              self.delta_tasks_accumulator = 0.0
+            else:
+              # Propagate previous ROI-related values so arrays stay aligned
+              self.roi_value[t_idx]     = self.roi_value[t_idx-1]
+              self.training_cost[t_idx] = self.training_cost[t_idx-1]
+              self.delta_tasks[t_idx]   = 0.0
+              self.delta_value[t_idx]   = 0.0
+              self.present_value[t_idx] = self.present_value[t_idx-1]
 
           t_idx += 1
 
@@ -688,6 +712,7 @@ class SimulateTakeOff():
     self.initialize_rnd_state()
     self.initialize_total_inputs()
     self.initialize_fractional_inputs()
+    self.delta_tasks_accumulator = 0.0
 
   def initialize_rnd_state(self):
 
@@ -764,6 +789,13 @@ class SimulateTakeOff():
 
     # Initialise cool-down state
     self.cooldown[0] = False
+
+    # Initialize ROI state variables
+    self.roi_value[0] = 1.0  # Start at neutral ROI
+    self.training_cost[0] = 0.0
+    self.delta_tasks[0] = 0.0
+    self.delta_value[0] = 0.0
+    self.present_value[0] = 0.0
 
   #############################################################################
 
@@ -1320,59 +1352,69 @@ class SimulateTakeOff():
 
   def allocate_fractional_inputs(self, t_idx):
 
-    # ------------------------------------------------------------
-    # ROI-based regime determination
-    # ------------------------------------------------------------
-
     t_year = self.index_to_time(t_idx) - self.t_step
 
-    # Compute ROI for training investments (requires at least 2 past timesteps)
-    if t_idx >= 2:
-      delta_tasks = self.frac_tasks_automated_goods[t_idx-1] - self.frac_tasks_automated_goods[t_idx-2]
-
-      labour_share = self.labour_share_goods[t_idx-1] if self.compute_shares else 0.4  # fallback constant
-
-      delta_value = labour_share * self.gwp[t_idx-1] * delta_tasks
-
-      # Present value of the cash-flows over the ROI window
-      if self.roi_discount_rate == 0:
-        pv_factor = self.roi_time_window  # Avoid division by zero – simple multiple
-      else:
-        pv_factor = (1 - np.exp(-self.roi_discount_rate * self.roi_time_window)) / self.roi_discount_rate
-
-      PV = self.capture_share * delta_value * pv_factor
-
-      cost = self.money_spent_training[t_idx-1]
-      roi = PV / cost if cost > 0 else np.inf
-    else:
-      roi = 0.0
-
-    # Store ROI for diagnostics
-    self.roi[t_idx] = roi
-
-    # DEBUG: print ROI for the first 10 calendar years of the simulation
-    if self.index_to_time(t_idx) < self.t_start + 10:
-      print(f"Year {self.index_to_time(t_idx):.1f} – ROI: {roi:.3e}")
-
-    # Determine growth regime
-    self.rampup[t_idx] = roi >= self.roi_ramp_threshold
-    self.cooldown[t_idx] = self.cooldown_enabled and (roi <= self.roi_cool_threshold)
-
-    # Ensure mutual exclusivity (cool-down overrides ramp-up)
-    if self.cooldown[t_idx]:
+    # ROI-based regime switching
+    if self.roi_switching_enabled and t_idx > 0:
+      # Determine current regime based on ROI
+      current_roi = self.roi_value[t_idx-1] if t_idx > 1 else 1.0
+      
+      prev_rampup = self.rampup[t_idx-1] if t_idx > 1 else False
+      prev_cooldown = self.cooldown[t_idx-1] if t_idx > 1 else False
+      
+      # Default to baseline regime
       self.rampup[t_idx] = False
+      self.cooldown[t_idx] = False
+      
+      if current_roi >= self.roi_rampup_threshold:
+        # High ROI: switch to ramp-up regime
+        self.rampup[t_idx] = True
+        if not prev_rampup:
+          self.rampup_start = t_year
+      elif current_roi <= self.roi_cooldown_threshold:
+        # Low ROI: switch to cool-down regime
+        self.cooldown[t_idx] = True
+        if not prev_cooldown:
+          self.cooldown_start = t_year
+      # Otherwise stay in baseline regime (both rampup and cooldown are False)
+      
+    else:
+      # Fallback to original logic if ROI switching is disabled
+      self.rampup[t_idx] = \
+        self.frac_tasks_automated_goods[t_idx-1] >= self.rampup_trigger
 
-    # Record first calendar year entering cool-down
-    if self.cooldown[t_idx] and not (self.cooldown[t_idx-1] if t_idx > 1 else False):
-      self.cooldown_start = t_year
+      if self.rampup[t_idx] and not self.rampup[t_idx-1]:
+        self.rampup_start = t_year
 
-    # -----------------------
-    # Milestone bookkeeping
-    # -----------------------
+      # Original cool-down logic
+      cooldown_window = getattr(self, 'cooldown_window', 1.0)
+      cooldown_threshold = getattr(self, 'cooldown_threshold', 0.05)
 
-    if self.rampup[t_idx] and not self.rampup[t_idx-1]:
-      self.rampup_start = t_year
+      prev_cool = self.cooldown[t_idx-1] if t_idx > 1 else False
+      self.cooldown[t_idx] = False
+      window_idx = int(round(cooldown_window / self.t_step))
+      if self.cooldown_enabled and t_idx - 1 - window_idx >= 0:
+        auto_now = self.frac_tasks_automated_goods[t_idx-1]
 
+        if auto_now < 1.0:
+          auto_prev = self.frac_tasks_automated_goods[t_idx-1-window_idx]
+          if auto_prev > 0:
+            rel_inc = (auto_now - auto_prev) / auto_prev
+          else:
+            rel_inc = np.inf
+
+          self.cooldown[t_idx] = rel_inc < cooldown_threshold
+
+          if self.cooldown[t_idx] and not prev_cool:
+            self.cooldown_start = t_year
+        else:
+          self.cooldown[t_idx] = False
+
+      # When cooldown happens, override rampup to False
+      if self.cooldown[t_idx]:
+        self.rampup[t_idx] = False
+
+    # Track milestone years (unchanged)
     if self.frac_tasks_automated_goods[t_idx-1] >= 0.2 and \
     not self.frac_tasks_automated_goods[t_idx-2] >= 0.2:
       self.rampup_mid = t_year
@@ -1384,12 +1426,6 @@ class SimulateTakeOff():
     if self.frac_automatable_tasks_goods_no_tradeoff[t_idx-1] >= 1 and \
     not self.frac_automatable_tasks_goods_no_tradeoff[t_idx-2] >= 1:
       self.agi_year = t_year
-
-    # (Previous relative-increase-based cool-down logic removed – now handled by ROI thresholds)
-
-    # ------------------------------------------------------------
-    # Update fractional inputs depending on the current regime
-    # ------------------------------------------------------------
 
     def update_frac_input(current_frac, growth_param, growth_param_rampup, growth_param_cooldown, max_frac):
       """Update a fractional input under normal, ramp-up, or cool-down."""
@@ -1404,7 +1440,7 @@ class SimulateTakeOff():
       frac = current_frac * np.exp(self.t_step * rate)
       return min(frac, max_frac)
 
-    # Metrics whose fractions evolve over time
+    # Hacky loop
     frac_metrics = [
       'frac_gwp_compute',
       'frac_capital_hardware_rnd',
@@ -1413,25 +1449,31 @@ class SimulateTakeOff():
       'frac_labour_software_rnd',
       'frac_compute_software_rnd',
       'frac_compute_training'
-    ]
+      ]
 
     for frac_metric in frac_metrics:
-      getattr(self, frac_metric)[t_idx] = update_frac_input(
-        getattr(self, frac_metric)[t_idx-1],
-        getattr(self, f'{frac_metric}_growth'),
-        getattr(self, f'{frac_metric}_growth_rampup'),
-        getattr(self, f'{frac_metric}_growth_cooldown', 0),
-        getattr(self, f'{frac_metric}_ceiling'),
-      )
+      getattr(self, frac_metric)[t_idx] = \
+        update_frac_input(
+          getattr(self, frac_metric)[t_idx-1],
+          getattr(self, f'{frac_metric}_growth'),
+          getattr(self, f'{frac_metric}_growth_rampup'),
+          getattr(self, f'{frac_metric}_growth_cooldown', 0),
+          getattr(self, f'{frac_metric}_ceiling'),
+        )
 
-    # Prevent runaway training spend before wake-up
-    if self.money_spent_training[t_idx-1] > self.money_cap_training_before_wakeup and not self.rampup[t_idx-1]:
+    # Cap the growth of the fraction of FLOP before rampup
+    if self.money_spent_training[t_idx-1] > self.money_cap_training_before_wakeup \
+    and not self.rampup[t_idx-1]:
       self.frac_compute_training[t_idx] = self.frac_compute_training[t_idx-1]
 
-    # Derive goods-sector input shares from updated R&D + training shares
-    self.frac_capital_goods[t_idx] = 1 - self.frac_capital_hardware_rnd[t_idx]
-    self.frac_labour_goods[t_idx] = 1 - self.frac_labour_hardware_rnd[t_idx] - self.frac_labour_software_rnd[t_idx]
-    self.frac_compute_goods[t_idx] = 1 - self.frac_compute_hardware_rnd[t_idx] - self.frac_compute_software_rnd[t_idx] - self.frac_compute_training[t_idx]
+    # Goods production fractional inputs
+    self.frac_capital_goods[t_idx] = \
+      1 - self.frac_capital_hardware_rnd[t_idx]
+    self.frac_labour_goods[t_idx] = \
+      1 - self.frac_labour_hardware_rnd[t_idx] - self.frac_labour_software_rnd[t_idx]
+    self.frac_compute_goods[t_idx] = \
+      1 - self.frac_compute_hardware_rnd[t_idx] - self.frac_compute_software_rnd[t_idx] \
+        - self.frac_compute_training[t_idx]
 
   def calculate_total_inputs(self, t_idx):
 
@@ -1473,6 +1515,67 @@ class SimulateTakeOff():
     # Track money spent training
     self.money_spent_training[t_idx] = \
       self.compute[t_idx] * self.frac_compute_training[t_idx] / (self.software[t_idx] * buyable_hardware_performance)
+
+    # Note: calculate_roi() moved to after production() in run_simulation()
+
+  def calculate_roi(self, t_idx):
+    """Calculate return on investment for training compute investments"""
+    if t_idx == 0:
+      # Initialize ROI tracking variables
+      self.roi_value[0] = 0.0
+      self.training_cost[0] = 0.0
+      self.delta_tasks[0] = 0.0
+      self.delta_value[0] = 0.0
+      self.present_value[0] = 0.0
+      return
+
+    # Calculate change in tasks automated since last year
+    self.delta_tasks[t_idx] = self.delta_tasks_accumulator
+    
+    # Calculate economic value created by new automation
+    # ΔV_t = labour_share_of_GWP * GWP[t-1] * ΔTasks
+    labour_share_of_gwp = self.initial_labour_share_goods
+    if self.compute_shares and t_idx > 0:
+      labour_share_of_gwp = self.labour_share_goods[t_idx-1] + self.compute_share_goods[t_idx-1]
+    
+    self.delta_value[t_idx] = \
+      labour_share_of_gwp * self.gwp[t_idx-1] * max(0, self.delta_tasks[t_idx])
+
+    # Calculate present value of future cash flows over the ROI window
+    # PV_t = sum over window years of (capture_share * ΔV_t) / (1 + discount_rate)^year
+    discount_factor = 1.0
+    pv_sum = 0.0
+    for year in range(self.roi_window):
+      pv_sum += self.roi_capture_share * self.delta_value[t_idx] * discount_factor
+      discount_factor /= (1 + self.roi_discount_rate)
+    
+    self.present_value[t_idx] = pv_sum
+
+    # Calculate training cost (money spent on training compute this year)
+    if t_idx-self.hardware_delay_idx >= 0:
+      buyable_hardware_performance = self.hardware_performance[t_idx-self.hardware_delay_idx]
+    else:
+      buyable_hardware_performance = self.hardware_performance[0] * \
+        (self.hardware_performance[1] / self.hardware_performance[0])**(t_idx-self.hardware_delay_idx)
+    
+    self.training_cost[t_idx] = \
+      self.compute[t_idx] * self.frac_compute_training[t_idx] / \
+      (self.software[t_idx] * buyable_hardware_performance)
+
+    # Calculate ROI = Present Value / Cost
+    if self.training_cost[t_idx] > self.roi_min_cost_threshold:
+      self.roi_value[t_idx] = self.present_value[t_idx] / self.training_cost[t_idx]
+    else:
+      # If training cost is too small, use previous ROI or set to neutral
+      self.roi_value[t_idx] = self.roi_value[t_idx-1] if t_idx > 0 else 1.0
+
+  # --------------------------------------------------------------------
+  # Helper: decide when to compute ROI
+  def _should_calculate_roi(self, t_year):
+    """Return True when a full simulated year (relative to t_start) has elapsed."""
+    # We treat a step as the end of a year when the fractional part of the
+    # elapsed time is within half a timestep of an integer.
+    return abs((t_year - self.t_start) - round(t_year - self.t_start)) < self.t_step/2
 
   ###########################################################################
 
@@ -1824,7 +1927,6 @@ class SimulateTakeOff():
     'automation_rnd_20%',
     'automation_rnd_100%',
     'rampup_start',
-    'cooldown_start',
   ]
 
   def compute_timeline_metrics(self):
@@ -1840,11 +1942,9 @@ class SimulateTakeOff():
     unsorted_metrics['sub_agi_year'] = self.sub_agi_year
     unsorted_metrics['agi_year']     = self.agi_year
     unsorted_metrics['rampup_start'] = self.rampup_start
-    unsorted_metrics['cooldown_start'] = self.cooldown_start
 
     print(f"Ramp-up start time: {self.rampup_start}")
-    if self.cooldown_start is not None:
-      print(f"Cool-down start time: {self.cooldown_start}")
+    print(f"Cool-down start time: {self.cooldown_start}")
 
     self.timeline_metrics = {}
     for k in SimulateTakeOff.timeline_metrics:
@@ -2256,7 +2356,7 @@ if __name__ == "__main__":
   # dedicated plot styling: only show every 5 calendar years on the x-axis and
   # truncate all figures at (calendar) year 2050.
   updated_conservative = (title == 'updated_conservative')
-  _YEAR_SHIFT = 3  # All existing plots display years shifted by +3
+  _YEAR_SHIFT = 0  # No shift required – simulation timeline starts at 2025
   _PLOT_CAP_YEAR = 2100
   _PLOT_CAP_X = _PLOT_CAP_YEAR - _YEAR_SHIFT  # coordinate after shift
 
@@ -2280,7 +2380,7 @@ if __name__ == "__main__":
   # Plot things
   # -------------------------------------------------------------------------
   # Plot things
-  model.plot('gwp', year_shift=3)
+  model.plot('gwp', year_shift=_YEAR_SHIFT)
   # Label the main GWP curve for the legend
   if plt.gca().lines:
     plt.gca().lines[0].set_label('GWP')

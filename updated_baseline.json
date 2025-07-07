@@ -1,7 +1,7 @@
 {
   "title": "updated_baseline",
-  "full_automation_requirements_training": 2e33,
-  "flop_gap_training": 1e4,
+  "full_automation_requirements_training": 2e36,
+  "flop_gap_training": 1e5,
   "goods_vs_rnd_requirements_training": 3,
   "full_automation_requirements_runtime": 1.6e17,
   "runtime_training_max_tradeoff": 100,
@@ -78,9 +78,11 @@
   "cooldown_threshold": 0.4,
   "cooldown_window": 1,
   "cooldown_enabled": true,
-  "roi_time_window": 1,
-  "capture_share": 0.1,
-  "roi_discount_rate": 0.3,
-  "roi_ramp_threshold": 1e4,
-  "roi_cool_threshold": 1.0
+  "roi_switching_enabled": true,
+  "roi_capture_share": 0.3,
+  "roi_window": 3,
+  "roi_discount_rate": 0.05,
+  "roi_rampup_threshold": 1.2,
+  "roi_cooldown_threshold": 0.9,
+  "roi_min_cost_threshold": 1e6
 }
