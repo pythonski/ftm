@@ -1512,68 +1512,110 @@ class SimulateTakeOff():
     # Note: calculate_roi() moved to after production() in run_simulation()
 
   def calculate_roi(self, t_idx):
-    """Calculate return on investment for training compute investments"""
+    """Calculate return on investment for training compute investments.
+
+    Updated so that the *benefit* side is the value of human-labour that
+    disappeared between last year and this one **for tasks that are now
+    automated**.  The labour is priced at the average wage of the economy.
+    The *cost* side remains the sum of compute spending plus R&D-labour wages.
+    """
+
+    # ---- Year-zero initialisation -----------------------------------
     if t_idx == 0:
-      # Initialize ROI tracking variables
-      self.roi_value[0] = 0.0
+      self.roi_value[0]     = 0.0
       self.training_cost[0] = 0.0
-      self.delta_tasks[0] = 0.0
-      self.delta_value[0] = 0.0
+      self.delta_tasks[0]   = 0.0
+      self.delta_value[0]   = 0.0
       self.present_value[0] = 0.0
       return
 
-    # Calculate change in tasks automated using _automation_delta for consecutive years
+    # ---- 1. Change in fraction of tasks *actually automated* ----------
     current_year = self.index_to_time(t_idx)
-    prev_year = current_year - 1
-    
-    # Use _automation_delta to compute change in automation percentage between consecutive years
-    # Convert from percentage to fraction (divide by 100)
-    try:
-      # Only calculate for years up to 2040 as requested
-      if current_year <= 2040:
-        delta_percent = self._automation_delta(prev_year, current_year, sector='goods')
-        self.delta_tasks[t_idx] = delta_percent / 100.0  # Convert percentage to fraction
-      else:
-        self.delta_tasks[t_idx] = 0.0
-    except ValueError:
-      # Year outside simulation range
-      self.delta_tasks[t_idx] = 0.0
-    
-    # Calculate economic value created by new automation
-    # ΔV_t = labour_share_of_GWP * GWP[t-1] * ΔTasks
-    labour_share_of_gwp = self.initial_labour_share_goods
-    if self.compute_shares and t_idx > 0:
-      labour_share_of_gwp = self.labour_share_goods[t_idx-1] + self.compute_share_goods[t_idx-1]
-    
-    self.delta_value[t_idx] = \
-      labour_share_of_gwp * self.gwp[t_idx-1] * max(0, self.delta_tasks[t_idx])
+    steps_per_year = int(round(1 / self.t_step))
+    idx_prev_year = t_idx - steps_per_year
 
-    # Calculate present value of future cash flows over the ROI window
-    # PV_t = sum over window years of (capture_share * ΔV_t) / (1 + discount_rate)^year
+    if current_year <= 2040 and idx_prev_year >= 0:
+      self.delta_tasks[t_idx] = (
+        self.frac_tasks_automated_goods[t_idx] -
+        self.frac_tasks_automated_goods[idx_prev_year]
+      )
+    else:
+      self.delta_tasks[t_idx] = 0.0
+
+    # ---- 2. Average wage -----------------------------------------------
+    if self.compute_shares and t_idx > 0:
+      labour_comp_share = self.labour_share_goods[t_idx-1] + self.compute_share_goods[t_idx-1]
+    else:
+      labour_comp_share = self.initial_labour_share_goods
+
+    wage_pool = labour_comp_share * self.gwp[t_idx-1]
+    avg_wage  = wage_pool / self.labour[t_idx-1] if self.labour[t_idx-1] > 0 else 0.0
+
+    # ---- 3. Labour actually displaced this year -----------------------
+    labour_freed = 0.0
+    if idx_prev_year >= 0:
+      L_prev = self.labour_task_input_goods[idx_prev_year]
+      L_now  = self.labour_task_input_goods[t_idx]
+      # Task is automated now if compute input dominates labour input
+      is_auto_now = self.compute_task_input_goods[t_idx] > 10 * self.labour_task_input_goods[t_idx]
+      labour_freed = float(np.sum(np.maximum(0.0, L_prev - L_now) * is_auto_now))
+
+    # -- Monetary benefit this year
+    self.delta_value[t_idx] = labour_freed * avg_wage
+
+    # ---- 4. Present value of future benefits ---------------------------
     discount_factor = 1.0
     pv_sum = 0.0
-    for year in range(self.roi_window):
+    for _ in range(self.roi_window):
       pv_sum += self.roi_capture_share * self.delta_value[t_idx] * discount_factor
       discount_factor /= (1 + self.roi_discount_rate)
-    
+
     self.present_value[t_idx] = pv_sum
 
-    # Calculate training cost (money spent on training compute this year)
-    if t_idx-self.hardware_delay_idx >= 0:
-      buyable_hardware_performance = self.hardware_performance[t_idx-self.hardware_delay_idx]
+    # ---- 5. Costs -------------------------------------------------------
+    if t_idx - self.hardware_delay_idx >= 0:
+      buyable_hw_perf = self.hardware_performance[t_idx - self.hardware_delay_idx]
     else:
-      buyable_hardware_performance = self.hardware_performance[0] * \
-        (self.hardware_performance[1] / self.hardware_performance[0])**(t_idx-self.hardware_delay_idx)
-    
-    self.training_cost[t_idx] = \
-      self.compute[t_idx] * self.frac_compute_training[t_idx] / \
-      (self.software[t_idx] * buyable_hardware_performance)
+      buyable_hw_perf = self.hardware_performance[0] * (
+        self.hardware_performance[1] / self.hardware_performance[0]
+      ) ** (t_idx - self.hardware_delay_idx)
 
-    # Calculate ROI = Present Value / Cost
+    training_compute_cost = (
+      self.compute[t_idx]
+      * self.frac_compute_training[t_idx]
+      / (self.software[t_idx] * buyable_hw_perf)
+    )
+
+    rnd_labour_cost = (
+      self.labour_hardware_rnd[t_idx] + self.labour_software_rnd[t_idx]
+    ) * avg_wage
+
+    # ------------------------------------------------------------
+    # NEW: Deployment compute cost – running automated systems
+    # We approximate it with the dollars spent on compute used in
+    # production (goods + R&D) this year.
+    # ------------------------------------------------------------
+
+    deployment_compute_flop = (
+      self.compute_goods[t_idx] +
+      self.compute_hardware_rnd[t_idx] +
+      self.compute_software_rnd[t_idx]
+    )
+
+    deployment_compute_cost = deployment_compute_flop / (self.software[t_idx] * buyable_hw_perf)
+
+    # Capital expenditure on new hardware capacity purchased this year (in $)
+    hardware_capex_cost = self.compute_investment[t_idx]
+
+    # Total cost: training compute + deployment compute + R&D wages + hardware capex
+    self.training_cost[t_idx] = (
+        training_compute_cost + deployment_compute_cost + rnd_labour_cost + hardware_capex_cost
+    )
+
+    # ---- 6. ROI ---------------------------------------------------------
     if self.training_cost[t_idx] > self.roi_min_cost_threshold:
       self.roi_value[t_idx] = self.present_value[t_idx] / self.training_cost[t_idx]
     else:
-      # If training cost is too small, use previous ROI or set to neutral
       self.roi_value[t_idx] = self.roi_value[t_idx-1] if t_idx > 0 else 1.0
 
   # --------------------------------------------------------------------
@@ -2417,6 +2459,41 @@ if __name__ == "__main__":
   print(f"\nYear-on-year change in automation percentage (R&D sector, up to {END_YEAR}):")
   print(model.yearly_automation_changes('rnd').loc[:END_YEAR])
 
+  # -----------------------------------------------
+  # NEW: Print tasks automated from 2025 to 2026
+  # -----------------------------------------------
+  YEAR_START = 2025
+  YEAR_END = 2026
+  try:
+    idx_start = model.time_to_index(YEAR_START)
+    idx_end = model.time_to_index(YEAR_END)
+
+    # Number of automated tasks in goods sector (exclude the initial compute task)
+    tasks_2025 = model.automatable_tasks_goods[idx_start] - 1
+    tasks_2026 = model.automatable_tasks_goods[idx_end] - 1
+    delta_tasks_num = tasks_2026 - tasks_2025
+
+    print(f"\nGoods tasks automated from {YEAR_START} to {YEAR_END}: {delta_tasks_num} (from {tasks_2025} to {tasks_2026} out of {model.n_labour_tasks_goods})")
+  except Exception as e:
+    print(f"\nCould not compute tasks automated between {YEAR_START} and {YEAR_END}: {e}")
+
+  # -----------------------------------------------
+  # NEW: Print tasks automated from 2023 to 2024
+  # -----------------------------------------------
+  YEAR_START = 2023
+  YEAR_END = 2024
+  try:
+    idx_start = model.time_to_index(YEAR_START)
+    idx_end = model.time_to_index(YEAR_END)
+
+    tasks_2023 = model.automatable_tasks_goods[idx_start] - 1
+    tasks_2024 = model.automatable_tasks_goods[idx_end] - 1
+    delta_tasks_num_2324 = tasks_2024 - tasks_2023
+
+    print(f"Goods tasks automated from {YEAR_START} to {YEAR_END}: {delta_tasks_num_2324} (from {tasks_2023} to {tasks_2024} out of {model.n_labour_tasks_goods})")
+  except Exception as e:
+    print(f"Could not compute tasks automated between {YEAR_START} and {YEAR_END}: {e}")
+
   # ----------------------------
   # Plot customisation settings
   # ----------------------------
@@ -2424,13 +2501,13 @@ if __name__ == "__main__":
   # dedicated plot styling: only show every 5 calendar years on the x-axis and
   # truncate all figures at (calendar) year 2050.
   updated_conservative = (title == 'updated_conservative')
-  _YEAR_SHIFT = 3  # All existing plots display years shifted by +3
+  _YEAR_SHIFT = 0  # All existing plots display years with no shift
   _PLOT_CAP_YEAR = 2100
   _PLOT_CAP_X = _PLOT_CAP_YEAR - _YEAR_SHIFT  # coordinate after shift
 
   def _customise_axis(ax):
     """Apply axis customizations."""
-    _PLOT_START_YEAR = 2025
+    _PLOT_START_YEAR = 2022
     _PLOT_START_X = _PLOT_START_YEAR - _YEAR_SHIFT # This is 2022
 
     # Set the left boundary for all cases
@@ -2585,3 +2662,36 @@ if __name__ == "__main__":
     _customise_axis(ax)
     plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
+
+  # ------------------------------------------------------------------
+  # NEW: Actually automated tasks (% of total) – Goods and R&D
+  # ------------------------------------------------------------------
+  plt.figure(figsize=(14, 8), dpi=80)
+
+  # End the series one year after full automation (goods) or at simulation end
+  if np.isnan(full_auto_year):
+    idx_end_auto = model.t_idx
+  else:
+    idx_end_auto = min(model.time_to_index(full_auto_year + 1), model.t_idx)
+
+  x_auto = model.timesteps[:idx_end_auto]
+  plt.plot(x_auto, model.frac_automatable_tasks_goods[:idx_end_auto] * 100,
+           label='Goods – automatable', color='purple')
+  plt.plot(x_auto, model.frac_automatable_tasks_rnd[:idx_end_auto] * 100,
+           label='R&D – automatable', color='brown')
+
+  plt.ylabel('Percentage of tasks automated')
+  plt.ylim(0, 100)
+  model._plot_vlines()
+
+  # Axis cosmetics (year ticks every 1)
+  ax = plt.gca()
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+  ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
+  ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
+  plt.legend()
+  plt.title('Automatable tasks over time')
+  _customise_axis(ax)
+
+  plt.savefig(os.path.join(plot_dir, 'automatable_tasks.png'), dpi=300, bbox_inches='tight')
+  plt.close('all')
