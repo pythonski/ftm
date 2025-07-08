@@ -1,0 +1,141 @@
+{
+  "title": "Plateau - Bright Winter",
+  "description": "FrontierAI's final training run fails, leading to AI winter but continued practical progress",
+  
+  "full_automation_requirements_training": 1e36,
+  "full_automation_requirements_runtime": 1.667e16,
+  "flop_gap_training": 100000,
+  "flop_gap_runtime": 100,
+  "goods_vs_rnd_requirements_training": 3,
+  "goods_vs_rnd_requirements_runtime": 10,
+  "runtime_training_tradeoff": 0.5,
+  "runtime_training_max_tradeoff": 10,
+  
+  "labour_substitution_goods": -0.5,
+  "labour_substitution_rnd": -0.5,
+  "capital_substitution_goods": -0.4,
+  "capital_substitution_rnd": -0.25,
+  "research_experiments_substitution_software": -0.1,
+  "compute_software_rnd_experiments_efficiency": 0.5,
+  
+  "hardware_returns": 5.1,
+  "software_returns": {
+    "2022": 1.25,
+    "2025": 1.25,
+    "2026": 0.875,
+    "2027": 0.4375,
+    "2028": 0.4375
+  },
+  "hardware_performance_ceiling": 1e30,
+  "software_ceiling": 10000,
+  "rnd_parallelization_penalty": 0.7,
+  "hardware_delay": 1,
+  
+  "frac_capital_hardware_rnd_growth": 0.01,
+  "frac_labour_hardware_rnd_growth": 0.02,
+  "frac_compute_hardware_rnd_growth": {
+    "2022": 0.05,
+    "2025": 0.05,
+    "2026": 0.03,
+    "2027": 0.01,
+    "2028": 0.01
+  },
+  
+  "frac_labour_software_rnd_growth": 0.01,
+  "frac_compute_software_rnd_growth": 0.08,
+  
+  "frac_gwp_compute_growth": {
+    "2022": 0.1,
+    "2025": 0.1,
+    "2026": -0.05,
+    "2027": -0.09,
+    "2028": 0.02
+  },
+  "frac_compute_training_growth": {
+    "2022": 0.15,
+    "2025": 0.15,
+    "2026": -0.1,
+    "2027": 0.45,
+    "2028": 0.03
+  },
+  
+  "frac_capital_hardware_rnd_growth_rampup": 0.14,
+  "frac_labour_hardware_rnd_growth_rampup": 0.07,
+  "frac_compute_hardware_rnd_growth_rampup": 0.14,
+  
+  "frac_labour_software_rnd_growth_rampup": 0.07,
+  "frac_compute_software_rnd_growth_rampup": 0.16,
+  
+  "frac_gwp_compute_growth_rampup": 0.3,
+  "frac_compute_training_growth_rampup": 0.6,
+  
+  "frac_capital_hardware_rnd_ceiling": 0.03,
+  "frac_labour_hardware_rnd_ceiling": 0.03,
+  "frac_compute_hardware_rnd_ceiling": 0.1,
+  
+  "frac_labour_software_rnd_ceiling": 0.01,
+  "frac_compute_software_rnd_ceiling": 0.1,
+  
+  "frac_gwp_compute_ceiling": 0.3,
+  "frac_compute_training_ceiling": 0.5,
+  
+  "initial_frac_capital_hardware_rnd": 0.005,
+  "initial_frac_labour_hardware_rnd": 0.005,
+  "initial_frac_compute_hardware_rnd": 0.05,
+  
+  "initial_frac_labour_software_rnd": 0.005,
+  "initial_frac_compute_software_rnd": 0.05,
+  
+  "initial_biggest_training_run": 2e25,
+  "ratio_initial_to_cumulative_input_hardware_rnd": 0.01,
+  "ratio_initial_to_cumulative_input_software_rnd": 0.01,
+  "initial_hardware_production": 1e10,
+  "ratio_hardware_to_initial_hardware_production": 3,
+  "initial_buyable_hardware_performance": 1e13,
+  "initial_gwp": 1e14,
+  "initial_population": 8e9,
+  
+  "initial_cognitive_share_goods": 0.6,
+  "initial_cognitive_share_hardware_rnd": 0.7,
+  "initial_experiment_share_software_rnd": 0.2,
+  "initial_compute_share_goods": 0.001,
+  "initial_compute_share_rnd": 0.01,
+  
+  "rampup_trigger": 0.05,
+  "initial_capital_growth": 0.025,
+  "labour_growth": 0.01,
+  "tfp_growth": 0.01,
+  "compute_depreciation": 0.2,
+  "money_cap_training_before_wakeup": 1e9,
+  
+  "training_requirements_steepness": 0,
+  "runtime_requirements_steepness": 0,
+  
+  "t_start": 2022,
+  "t_end": 2035,
+  "t_step": 0.1,
+  
+  "dynamic_t_end": true,
+  "t_end_max": 2035,
+  "t_end_min": 2030,
+  
+  "compute_shares": true,
+  "disable_automation": false,
+  "n_labour_tasks": 100,
+  "runtime_training_tradeoff_enabled": true,
+  "rampup_enabled": true,
+  
+  "frac_capital_hardware_rnd_growth_cooldown": 0,
+  "frac_labour_hardware_rnd_growth_cooldown": 0,
+  "frac_compute_hardware_rnd_growth_cooldown": 0,
+  
+  "frac_labour_software_rnd_growth_cooldown": 0,
+  "frac_compute_software_rnd_growth_cooldown": 0,
+  
+  "frac_gwp_compute_growth_cooldown": -0.05,
+  "frac_compute_training_growth_cooldown": -0.25,
+  
+  "cooldown_threshold": 0.25,
+  "cooldown_window": 2,
+  "cooldown_enabled": true
+} 

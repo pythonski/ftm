@@ -379,7 +379,7 @@ class SimulateTakeOff():
     self.automation_runtime_flops_rnd = \
       np.insert(self.automation_runtime_flops_rnd, 0, 1.0)
 
-    # Check that the automation costs are monotonic
+    # Check that the automation costs are monotonically increasing
     if np.any(np.diff(self.automation_training_flops_goods) < 0.) \
     or np.any(np.diff(self.automation_runtime_flops_goods) < 0.) \
     or np.any(np.diff(self.automation_training_flops_rnd) < 0.) \
@@ -606,9 +606,10 @@ class SimulateTakeOff():
               # Full year elapsed – compute fresh ROI
               self.calculate_roi(t_idx)
               # Print the newly computed ROI
-              print(
-                  f"Year {int(round(t_year))}: ROI = {self.roi_value[t_idx]:.3f} | ΔTasks = {self.delta_tasks[t_idx]*100:.2f}%"
-              )
+              if self.frac_tasks_automated_goods[t_idx] < 0.99:
+                print(
+                    f"Year {int(round(t_year))}: ROI = {self.roi_value[t_idx]:.3f} | ΔTasks = {self.delta_tasks[t_idx]*100:.2f}%"
+                )
             else:
               # Propagate previous ROI-related values so arrays stay aligned
               self.roi_value[t_idx]     = self.roi_value[t_idx-1]
@@ -1359,13 +1360,26 @@ class SimulateTakeOff():
       self.rampup[t_idx] = False
       self.cooldown[t_idx] = False
       
+      # Keep track of how long ROI has been below cooldown threshold
+      if not hasattr(self, 'roi_below_cooldown_steps'):
+        self.roi_below_cooldown_steps = 0
+
+      if current_roi <= self.roi_cooldown_threshold:
+        self.roi_below_cooldown_steps += 1
+      else:
+        self.roi_below_cooldown_steps = 0
+
+      steps_required_for_cooldown = int(round(5 / self.t_step))
+
       if current_roi >= self.roi_rampup_threshold:
         # High ROI: switch to ramp-up regime
         self.rampup[t_idx] = True
         if not prev_rampup:
           self.rampup_start = t_year
-      elif current_roi <= self.roi_cooldown_threshold:
-        # Low ROI: switch to cool-down regime
+      elif (current_roi <= self.roi_cooldown_threshold
+            and self.frac_tasks_automated_goods[t_idx-1] < 1.0
+            and self.roi_below_cooldown_steps >= steps_required_for_cooldown):
+        # Low ROI sustained for ≥5 years and not fully automated: switch to cool-down regime
         self.cooldown[t_idx] = True
         if not prev_cooldown:
           self.cooldown_start = t_year
@@ -1580,10 +1594,11 @@ class SimulateTakeOff():
         self.hardware_performance[1] / self.hardware_performance[0]
       ) ** (t_idx - self.hardware_delay_idx)
 
+    # Simplified training-run cost: share of GWP spent on compute that is allocated to training
     training_compute_cost = (
-      self.compute[t_idx]
+      self.gwp[t_idx-1]
+      * self.frac_gwp_compute[t_idx]
       * self.frac_compute_training[t_idx]
-      / (self.software[t_idx] * buyable_hw_perf)
     )
 
     rnd_labour_cost = (
@@ -2453,11 +2468,11 @@ if __name__ == "__main__":
   # Summary: year-on-year automation changes (goods & R&D)
   # -------------------------------------------------
   END_YEAR = 2040
-  print(f"\nYear-on-year change in automation percentage (goods sector, up to {END_YEAR}):")
-  print(model.yearly_automation_changes('goods').loc[:END_YEAR])
+  #print(f"\nYear-on-year change in automation percentage (goods sector, up to {END_YEAR}):")
+  #print(model.yearly_automation_changes('goods').loc[:END_YEAR])
 
-  print(f"\nYear-on-year change in automation percentage (R&D sector, up to {END_YEAR}):")
-  print(model.yearly_automation_changes('rnd').loc[:END_YEAR])
+  #print(f"\nYear-on-year change in automation percentage (R&D sector, up to {END_YEAR}):")
+  #print(model.yearly_automation_changes('rnd').loc[:END_YEAR])
 
   # -----------------------------------------------
   # NEW: Print tasks automated from 2025 to 2026
@@ -2473,7 +2488,7 @@ if __name__ == "__main__":
     tasks_2026 = model.automatable_tasks_goods[idx_end] - 1
     delta_tasks_num = tasks_2026 - tasks_2025
 
-    print(f"\nGoods tasks automated from {YEAR_START} to {YEAR_END}: {delta_tasks_num} (from {tasks_2025} to {tasks_2026} out of {model.n_labour_tasks_goods})")
+    #print(f"\nGoods tasks automated from {YEAR_START} to {YEAR_END}: {delta_tasks_num} (from {tasks_2025} to {tasks_2026} out of {model.n_labour_tasks_goods})")
   except Exception as e:
     print(f"\nCould not compute tasks automated between {YEAR_START} and {YEAR_END}: {e}")
 
@@ -2490,7 +2505,7 @@ if __name__ == "__main__":
     tasks_2024 = model.automatable_tasks_goods[idx_end] - 1
     delta_tasks_num_2324 = tasks_2024 - tasks_2023
 
-    print(f"Goods tasks automated from {YEAR_START} to {YEAR_END}: {delta_tasks_num_2324} (from {tasks_2023} to {tasks_2024} out of {model.n_labour_tasks_goods})")
+    #print(f"Goods tasks automated from {YEAR_START} to {YEAR_END}: {delta_tasks_num_2324} (from {tasks_2023} to {tasks_2024} out of {model.n_labour_tasks_goods})")
   except Exception as e:
     print(f"Could not compute tasks automated between {YEAR_START} and {YEAR_END}: {e}")
 
