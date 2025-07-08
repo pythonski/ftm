@@ -84,5 +84,11 @@
   "roi_discount_rate": 0.1,
   "roi_rampup_threshold": 1.5,
   "roi_cooldown_threshold": 0.9,
-  "roi_min_cost_threshold": 5e6
+  "roi_min_cost_threshold": 5000000,
+  "redeployment_rate": 0.5,
+  "job_finding_base_rate": 0.1,
+  "job_finding_gwp_sensitivity": 0.0,
+  "displacement_k": 6,
+  "displacement_mid": 0.05,
+  "job_finding_auto_exponent": 2.0
 }

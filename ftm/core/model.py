@@ -171,6 +171,23 @@ class SimulateTakeOff():
       roi_rampup_threshold = 1.2,
       roi_cooldown_threshold = 0.9,
       roi_min_cost_threshold = 1e6,
+
+      # --- Unemployment parameters -------------------------------------
+      # Fraction of labour freed by automation that can be redeployed in
+      # the same year (the rest becomes unemployed).
+      redeployment_rate = 0.5,
+      # Baseline yearly hazard that an unemployed worker finds a job.
+      job_finding_base_rate = 0.1,
+      # Sensitivity of the job-finding hazard to contemporaneous GWP growth.
+      job_finding_gwp_sensitivity = 0.0,
+
+      # Logistic displacement function parameters
+      displacement_k = 10,
+      displacement_mid = 0.05,
+
+      # As automation rises, it becomes harder to reskill. Exponent for scaling
+      # the job-finding hazard by (1 − automation_fraction)^exponent.
+      job_finding_auto_exponent = 2.0,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -463,6 +480,12 @@ class SimulateTakeOff():
     self.state_def.tfp_rnd = self.state_var()
     self.state_def.money_spent_training = self.state_var()
 
+    # --- Unemployment tracking -----------------------------------------
+    self.state_def.unemployed_labour = self.state_var()
+    self.state_def.unemployment_rate = self.state_var()
+    # Effective labour supply after subtracting unemployment
+    self.state_def.labour_available = self.state_var()
+
   def create_simulation_state_automation(self):
     self.state_def.biggest_training_run = self.state_var()
     self.state_def.automatable_tasks_goods_no_tradeoff = self.state_var(dtype=int)
@@ -599,6 +622,9 @@ class SimulateTakeOff():
             self.reinvest_output_in_inputs(t_idx)
           self.automate_tasks(t_idx)
           self.production(t_idx)
+          
+          # Update unemployment dynamics for this timestep
+          self.update_unemployment(t_idx, t_year)
           
           # Only compute ROI at yearly intervals; otherwise keep previous value
           if t_idx > 0:
@@ -750,6 +776,12 @@ class SimulateTakeOff():
     self.money_spent_training[0] = \
       self.initial_biggest_training_run / (self.initial_software * self.initial_buyable_hardware_performance)
 
+    # --- Unemployment tracking -----------------------------------------
+    self.unemployed_labour[0] = 0.0
+    self.unemployment_rate[0] = 0.0
+    # Effective labour supply after subtracting unemployment
+    self.labour_available[0] = self.initial_population
+
   def initialize_fractional_inputs(self):
 
     self.rampup[0] = False
@@ -874,6 +906,11 @@ class SimulateTakeOff():
 
   # PRODUCTION
   def production(self, t_idx):
+    # Effective labour supply after accounting for existing unemployment
+    labour_avail = self.labour[t_idx] - (self.unemployed_labour[t_idx-1] if t_idx > 0 else 0.0)
+    labour_avail = max(0.0, labour_avail)
+    self.labour_available[t_idx] = labour_avail
+
     self.goods_production(t_idx)
     self.hardware_rnd_production(t_idx)
     self.software_rnd_production(t_idx)
@@ -881,7 +918,7 @@ class SimulateTakeOff():
   def goods_production(self, t_idx):
     # Compute goods production budgets
     self.capital_goods[t_idx] = self.capital[t_idx] * self.frac_capital_goods[t_idx]
-    self.labour_goods[t_idx] = self.labour[t_idx] * self.frac_labour_goods[t_idx]
+    self.labour_goods[t_idx] = self.labour_available[t_idx] * self.frac_labour_goods[t_idx]
     self.compute_goods[t_idx] = self.compute[t_idx] * self.frac_compute_goods[t_idx]
 
     # Initialize task weights to match the initial economy share ratio
@@ -1004,7 +1041,7 @@ class SimulateTakeOff():
   def hardware_rnd_production(self, t_idx):
     # Compute hardware rnd production budgets
     self.capital_hardware_rnd[t_idx] = self.capital[t_idx] * self.frac_capital_hardware_rnd[t_idx]
-    self.labour_hardware_rnd[t_idx] = self.labour[t_idx] * self.frac_labour_hardware_rnd[t_idx]
+    self.labour_hardware_rnd[t_idx] = self.labour_available[t_idx] * self.frac_labour_hardware_rnd[t_idx]
     self.compute_hardware_rnd[t_idx] = self.compute[t_idx] * self.frac_compute_hardware_rnd[t_idx]
 
     # Initialize task weights to match the initial economy share ratio
@@ -1128,7 +1165,7 @@ class SimulateTakeOff():
   def software_rnd_production(self, t_idx):
   
     # Compute software rnd production budgets
-    self.labour_software_rnd[t_idx] = self.labour[t_idx] * self.frac_labour_software_rnd[t_idx]
+    self.labour_software_rnd[t_idx] = self.labour_available[t_idx] * self.frac_labour_software_rnd[t_idx]
     self.compute_software_rnd[t_idx] = self.compute[t_idx] * self.frac_compute_software_rnd[t_idx]
     self.compute_software_rnd_experiments[t_idx] = self.hardware[t_idx] ** self.compute_software_rnd_experiments_efficiency
     
@@ -2445,6 +2482,83 @@ class SimulateTakeOff():
 
     return pd.Series(changes, name=f'delta_automation_{sector}')
 
+  ###########################################################################
+  # UNEMPLOYMENT DYNAMICS
+
+  def update_unemployment(self, t_idx, t_year):
+    """Update unemployment stock and rate based on labour freed by automation.
+
+    Parameters
+    ----------
+    t_idx : int
+        Current timestep index (0-based).
+    t_year : float
+        Calendar year corresponding to *t_idx*.
+    """
+
+    # First timestep – initialise and return
+    if t_idx == 0:
+      return  # already initialised during setup
+
+    # ------------------------------------------------------------------
+    # 1. Labour freed by automation (compare task-level labour inputs)
+    # ------------------------------------------------------------------
+    freed_goods = float(np.sum(np.maximum(0.0,
+        self.labour_task_input_goods[t_idx-1] - self.labour_task_input_goods[t_idx])))
+
+    freed_hw    = float(np.sum(np.maximum(0.0,
+        self.labour_task_input_hardware_rnd[t_idx-1] - self.labour_task_input_hardware_rnd[t_idx])))
+
+    freed_sw    = float(np.sum(np.maximum(0.0,
+        self.labour_task_input_software_rnd[t_idx-1] - self.labour_task_input_software_rnd[t_idx])))
+
+    total_freed = freed_goods + freed_hw + freed_sw
+
+    # --------------------------------------------------------------
+    # Share of freed labour that is *actually* displaced (logistic)
+    # --------------------------------------------------------------
+    delta_auto = max(0.0, self.frac_tasks_automated_goods[t_idx] -
+                     self.frac_tasks_automated_goods[t_idx-1])
+
+    displacement_frac = 1.0 / (1.0 + np.exp(-self.displacement_k * (delta_auto - self.displacement_mid)))
+
+    displaced = displacement_frac * total_freed
+
+    # Fraction of displaced workers instantly redeployed
+    redeployed = self.redeployment_rate * displaced
+
+    # ------------------------------------------------------------------
+    # 2. Hiring of previously unemployed workers (job-finding hazard)
+    # ------------------------------------------------------------------
+    prev_unemployed = self.unemployed_labour[t_idx-1]
+
+    # Compute GWP growth rate for hazard modulation
+    gwp_growth = (self.gwp[t_idx] / self.gwp[t_idx-1] - 1.0) if self.gwp[t_idx-1] > 0 else 0.0
+
+    hazard = self.job_finding_base_rate + self.job_finding_gwp_sensitivity * gwp_growth
+    hazard = max(0.0, min(1.0, hazard))
+
+    # Reduce hazard as automation fraction grows (harder to reskill)
+    automation_frac = self.frac_tasks_automated_goods[t_idx]
+    scaling = (1.0 - automation_frac) ** self.job_finding_auto_exponent
+    hazard *= scaling
+
+    hires_from_unemployed = prev_unemployed * hazard
+
+    # ------------------------------------------------------------------
+    # 3. Update unemployment stock
+    # ------------------------------------------------------------------
+    new_unemployed = max(0.0, prev_unemployed - hires_from_unemployed) + (displaced - redeployed)
+
+    self.unemployed_labour[t_idx] = new_unemployed
+    self.unemployment_rate[t_idx] = new_unemployed / self.labour[t_idx] if self.labour[t_idx] > 0 else 0.0
+
+    # ------------------------------------------------------------------
+    # 4. Optionally log yearly unemployment rates (disabled by default)
+    # ------------------------------------------------------------------
+    # if self._should_calculate_roi(t_year):
+    #   print(f"Year {int(round(t_year))}: Unemployment rate = {self.unemployment_rate[t_idx]*100:.2f}%")
+
 if __name__ == "__main__":
   # Handle CLI arguments
   parser = init_cli_arguments()
@@ -2709,4 +2823,34 @@ if __name__ == "__main__":
   _customise_axis(ax)
 
   plt.savefig(os.path.join(plot_dir, 'automatable_tasks.png'), dpi=300, bbox_inches='tight')
+  plt.close('all')
+
+  # -------------------------------------------------------------
+  # Unemployment rate plot
+  # -------------------------------------------------------------
+  plt.figure(figsize=(14, 8), dpi=80)
+
+  # Cap series at the point of full automation (goods) or end of simulation
+  if np.isnan(full_auto_year):
+    idx_end_ue = model.t_idx
+  else:
+    # +1 so that the slice includes the timestep where automation reaches 100 %
+    idx_end_ue = min(model.time_to_index(full_auto_year) + 1, model.t_idx)
+
+  x_ue = model.timesteps[:idx_end_ue]
+  plt.plot(x_ue, model.unemployment_rate[:idx_end_ue]*100, label='Unemployment rate', color='red')
+
+  plt.ylabel('Unemployment rate (%)')
+  plt.ylim(0, 100)
+  model._plot_vlines()
+
+  ax = plt.gca()
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+  ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
+  ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
+  plt.legend()
+  plt.title('Unemployment rate over time')
+  _customise_axis(ax)
+
+  plt.savefig(os.path.join(plot_dir, 'unemployment_rate.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
