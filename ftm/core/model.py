@@ -1684,16 +1684,52 @@ class SimulateTakeOff():
 
   @staticmethod
   def quantiles_from_gap(top, gap):
-      unit = gap**(1/7)
-      quantiles = {
+      """Return two anchor points for the automation-cost curve.
+
+      Parameters
+      ----------
+      top : float
+          Training FLOPs required for the hardest (100 %-quantile) task (τ₁₀₀).
+      gap : float
+          The FLOP ratio g = τ₁₀₀ / τ₂₀.  All other quantiles are obtained
+          by log-linear interpolation between the two anchors below.
+      """
+      # 100 % (hardest) task and 20 % quantile anchor.
+      return {
           1.0: top,
-          0.5: top/(unit**4),
-          0.2: top/(unit**7),
-          0.1: top/(unit**8.5),
-          0.05: top/(unit**9.5),
-          0.0: top/(unit**10.5),
-          }
-      return quantiles
+          0.2: top / gap,
+      }
+
+  # ------------------------------------------------------------------
+  #  Automation progress – analytical estimate
+  # ------------------------------------------------------------------
+  def current_automation_frac(self, training_flops):
+      """Fraction of goods-sector tasks that are automatable with *training_flops*.
+
+      The same log-linear curve defined by (1.0, τ₁₀₀) and (0.2, τ₂₀) is
+      used.  For FLOP budgets below τ₂₀ the exponential slope is continued
+      so that the fraction smoothly approaches zero.
+      """
+
+      R100 = float(self.full_automation_training_flops_goods)
+      gap  = float(self.flop_gap_training)
+      R20  = R100 / gap
+
+      if training_flops >= R100:
+          return 1.0
+
+      import math
+      log_gap = math.log10(gap)
+      log_R20 = math.log10(R20)
+      log_B   = math.log10(max(training_flops, 1.0))
+
+      if training_flops >= R20:
+          # Between the 20 % and 100 % anchors – linear in log-space.
+          return 0.2 + 0.8 * (log_B - log_R20) / log_gap
+
+      # Below the 20 % anchor – extend the same exponential slope.
+      alpha = 5  # =1/0.2 keeps the curve continuous.
+      return 0.2 * (training_flops / R20) ** alpha
 
   @staticmethod
   def process_quantiles(quantile_dict, n_items):
@@ -2668,6 +2704,8 @@ if __name__ == "__main__":
     _PLOT_DIR_NAME = 'conservative_plots'
   elif title == 'updated_baseline':
     _PLOT_DIR_NAME = 'baseline_plots'
+  elif title == 'updated_aggressive':
+    _PLOT_DIR_NAME = 'aggressive_plots'
   else:
     _PLOT_DIR_NAME = 'plots'
 
@@ -2854,3 +2892,10 @@ if __name__ == "__main__":
 
   plt.savefig(os.path.join(plot_dir, 'unemployment_rate.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
+
+  # ----- Print analytical automation fraction (goods sector) -----
+  try:
+    current_frac = model.current_automation_frac(model.biggest_training_run[-1]) * 100.0
+    print(f"Automation fraction (goods) – analytical estimate: {current_frac:.2f}%")
+  except Exception as _e:
+    print(f"Could not compute analytical automation fraction: {_e}")
