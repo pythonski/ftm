@@ -5,6 +5,7 @@ import pandas as pd
 import math
 import matplotlib.ticker as _mticker
 import os
+import re
 
 from . import utils
 from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
@@ -2666,14 +2667,14 @@ if __name__ == "__main__":
   # dedicated plot styling: only show every 5 calendar years on the x-axis and
   # truncate all figures at (calendar) year 2050.
   updated_conservative = (title == 'updated_conservative')
-  _YEAR_SHIFT = 0  # All existing plots display years with no shift
+  _YEAR_SHIFT = 3  # Shift x-axis labels by 3 years so 2022 appears as 2025
   _PLOT_CAP_YEAR = 2100
   _PLOT_CAP_X = _PLOT_CAP_YEAR - _YEAR_SHIFT  # coordinate after shift
 
   def _customise_axis(ax):
     """Apply axis customizations."""
-    _PLOT_START_YEAR = 2022
-    _PLOT_START_X = _PLOT_START_YEAR - _YEAR_SHIFT # This is 2022
+    _PLOT_START_YEAR = 2025  # display year corresponding to first data point after shift
+    _PLOT_START_X = _PLOT_START_YEAR - _YEAR_SHIFT  # underlying x-coordinate (2022)
 
     # Set the left boundary for all cases
     ax.set_xlim(left=_PLOT_START_X)
@@ -2690,7 +2691,7 @@ if __name__ == "__main__":
   # Plot things
   # -------------------------------------------------------------------------
   # Plot things
-  model.plot('gwp', year_shift=0)
+  model.plot('gwp', year_shift=_YEAR_SHIFT)
   # Label the main GWP curve for the legend
   if plt.gca().lines:
     plt.gca().lines[0].set_label('GWP')
@@ -2734,7 +2735,7 @@ if __name__ == "__main__":
   # Shift x-axis labels
   import matplotlib.ticker as _mticker
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
   # Y-axis: ticks every 5 percentage points
   ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
@@ -2771,7 +2772,7 @@ if __name__ == "__main__":
     ymax = ax.get_ylim()[1]
     ax.set_ylim(bottom=ymin, top=ymax)
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
   if len(x) > 0:
     ax.set_xlim(left=x[0])
@@ -2798,7 +2799,7 @@ if __name__ == "__main__":
   model._plot_vlines()
 
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
   # Use 2-year ticks to avoid crowded labels
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(2))
   plt.legend()
@@ -2821,7 +2822,7 @@ if __name__ == "__main__":
     model._plot_vlines()
 
     ax = plt.gca()
-    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
     ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
     plt.legend()
     plt.title('Largest training run yearly growth rate')
@@ -2853,7 +2854,7 @@ if __name__ == "__main__":
 
   # Axis cosmetics (year ticks every 1)
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
   ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
   plt.legend()
@@ -2883,7 +2884,7 @@ if __name__ == "__main__":
   model._plot_vlines()
 
   ax = plt.gca()
-  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 0)}"))
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
   ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
   plt.legend()
@@ -2899,3 +2900,77 @@ if __name__ == "__main__":
     print(f"Automation fraction (goods) – analytical estimate: {current_frac:.2f}%")
   except Exception as _e:
     print(f"Could not compute analytical automation fraction: {_e}")
+
+  # -------------------------------------------------
+  # Save automation percentage time-series per scenario
+  # -------------------------------------------------
+  try:
+    # Determine scenario label from title; fall back to 'default' if absent
+    scenario_label = title if title is not None else 'default'
+
+    # Directory for cached automation curves
+    data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), 'data'))
+    os.makedirs(data_dir, exist_ok=True)
+
+    # Percentage of tasks automated in goods sector (0-100)
+    automation_pct_goods = model.frac_tasks_automated_goods * 100.0
+
+    # Save as a NumPy binary for easy future loading
+    out_path = os.path.join(data_dir, f"{scenario_label}_automation_percent.npy")
+    np.save(out_path, automation_pct_goods)
+
+    # Optional: uncomment the print to notify user
+    # print(f"Saved automation percentage time-series to {out_path}")
+  except Exception as _save_err:
+    # We do not want the entire run to crash if saving fails
+    print(f"Warning: could not save automation percentage time-series – {_save_err}")
+
+  # -------------------------------------------------
+  # Overlay plot of automation curves (conservative / baseline / aggressive)
+  # -------------------------------------------------
+
+  overlay_definitions = {
+      "Conservative": (["conservative", "updated_conservative"], "blue"),
+      "Baseline": (["baseline", "updated_baseline"], "green"),
+      "Aggressive": (["aggressive", "updated_aggressive"], "red"),
+  }
+
+  # Determine which file exists for each scenario
+  scenario_series = {}
+  missing_labels = []
+  for label, (aliases, _color) in overlay_definitions.items():
+    for alias in aliases:
+      fpath = os.path.join(data_dir, f"{alias}_automation_percent.npy")
+      if os.path.isfile(fpath):
+        scenario_series[label] = np.load(fpath)
+        break
+    else:
+      missing_labels.append(label)
+
+  if not missing_labels:
+    plt.figure(figsize=(14, 8), dpi=80)
+    for label, (aliases, color) in overlay_definitions.items():
+      series = scenario_series[label]
+      years = model.t_start + np.arange(series.size) * model.t_step
+      plt.plot(years, series, label=label, color=color)
+     
+    plt.ylabel("Percentage of tasks automated (goods)")
+    plt.ylim(0, 100)
+    plt.title("Automation percentage – scenario comparison")
+    plt.legend()
+    ax = plt.gca()
+    # Apply the usual 3-year x-axis shift
+    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
+    ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+    # Show ticks every 5 calendar years
+    ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+    # Cap x-axis at 2040 (calendar).  Underlying coordinate is shifted by _YEAR_SHIFT.
+    ax.set_xlim(right=2040 - _YEAR_SHIFT)
+    _customise_axis(ax)
+
+    # Save the overlay figure in the top-level ftm directory
+    overlay_path = os.path.join(_BASE_PLOT_DIR, "automation_overlay.png")
+    plt.savefig(overlay_path, dpi=300, bbox_inches="tight")
+    plt.close('all')
+  else:
+    print(f"Overlay automation plot not generated because the following scenarios are missing: {', '.join(missing_labels)}")
