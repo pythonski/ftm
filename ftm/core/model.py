@@ -163,6 +163,9 @@ class SimulateTakeOff():
       cooldown_threshold = 0.25,
       cooldown_window = 2,
       cooldown_enabled = True,
+
+      # --- NEW ---
+      allocation_rule = 'replicator',  # 'replicator' or 'legacy'
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -189,6 +192,9 @@ class SimulateTakeOff():
 
     # Allocate memory for the simulation state
     self.create_simulation_state()
+
+    # Store allocation rule
+    self.allocation_rule = allocation_rule
 
   def check_input_validity(self):
     assert self.flop_gap_training >= 1
@@ -1305,115 +1311,133 @@ class SimulateTakeOff():
         )
 
   def allocate_fractional_inputs(self, t_idx):
+    """Allocate capital, labour and compute shares using replicator dynamics.
 
-    # Ramp-up detection (only if enabled)
-    if self.rampup_enabled:
-      self.rampup[t_idx] = \
-        self.frac_tasks_automated_goods[t_idx-1] >= self.rampup_trigger
+    This early-return block completely replaces the historical *ramp-up / cool-down*
+    mechanism and the fixed exponential growth-rate heuristics.  The old code
+    that follows is now dead-code and will never run – we keep it only to
+    minimise the diff size for the moment.
+    """
+
+    # ------------------------------------------------------------------
+    # Decide which allocation rule to apply
+    # ------------------------------------------------------------------
+    if self.allocation_rule != 'replicator':
+      # Placeholder: legacy allocation logic not maintained in this branch
+      # For now just copy previous fractions forward unchanged so the
+      # simulation can proceed.
+      if t_idx == 0:
+        return
+
+      idx_prev = t_idx - 1
+      for name in [
+          'frac_capital_goods','frac_capital_hardware_rnd',
+          'frac_labour_goods','frac_labour_hardware_rnd','frac_labour_software_rnd',
+          'frac_compute_goods','frac_compute_hardware_rnd','frac_compute_software_rnd','frac_compute_training',
+          'frac_gwp_compute']:
+        getattr(self, name)[t_idx] = getattr(self, name)[idx_prev]
+      self.rampup[t_idx] = False
+      self.cooldown[t_idx] = False
+      return
+
+    # ---------------- REPPLICATOR ----------------
+    # Skip on the very first step – nothing to update yet
+    if t_idx == 0:
+      return
+
+    idx_prev = t_idx - 1
+
+    # ---------------- 1. Build marginal-return (π) vectors --------------
+    pi_capital = np.array([
+      self.capital_share_goods[idx_prev],
+      self.capital_share_hardware_rnd[idx_prev],
+    ], dtype=float)
+
+    pi_labour = np.array([
+      self.labour_share_goods[idx_prev],
+      self.labour_share_hardware_rnd[idx_prev],
+      self.labour_share_software_rnd[idx_prev],
+    ], dtype=float)
+
+    pi_compute_sw = self.compute_share_software_rnd[idx_prev] + self.experiment_share_software_rnd[idx_prev]
+
+    if idx_prev >= 1:
+      gwp_now   = self.gwp[idx_prev]
+      gwp_prev2 = self.gwp[idx_prev-1]
+      growth    = (gwp_now - gwp_prev2) / max(gwp_prev2, 1e-12)
+      train_prev_share = self.frac_compute_training[idx_prev-1]
+      pi_train = growth / max(train_prev_share, 1e-12)
     else:
-      self.rampup[t_idx] = False
+      pi_train = pi_compute_sw
 
-    t_year = self.index_to_time(t_idx) - self.t_step
-    if self.rampup[t_idx] and not self.rampup[t_idx-1]:
-      self.rampup_start = t_year
+    pi_compute = np.array([
+      self.compute_share_goods[idx_prev],
+      self.compute_share_hardware_rnd[idx_prev],
+      pi_compute_sw,
+      pi_train,
+    ], dtype=float)
 
-    if self.frac_tasks_automated_goods[t_idx-1] >= 0.2 and \
-    not self.frac_tasks_automated_goods[t_idx-2] >= 0.2:
-      self.rampup_mid = t_year
+    # ---------------- 2. Previous allocation vectors -------------------
+    F_cap_prev = np.array([
+      self.frac_capital_goods[idx_prev],
+      self.frac_capital_hardware_rnd[idx_prev],
+    ], dtype=float)
 
-    if self.frac_automatable_tasks_goods_no_tradeoff[t_idx-1] >= 0.2 and \
-    not self.frac_automatable_tasks_goods_no_tradeoff[t_idx-2] >= 0.2:
-      self.sub_agi_year = t_year
+    F_lab_prev = np.array([
+      self.frac_labour_goods[idx_prev],
+      self.frac_labour_hardware_rnd[idx_prev],
+      self.frac_labour_software_rnd[idx_prev],
+    ], dtype=float)
 
-    if self.frac_automatable_tasks_goods_no_tradeoff[t_idx-1] >= 1 and \
-    not self.frac_automatable_tasks_goods_no_tradeoff[t_idx-2] >= 1:
-      self.agi_year = t_year
+    F_cmp_prev = np.array([
+      self.frac_compute_goods[idx_prev],
+      self.frac_compute_hardware_rnd[idx_prev],
+      self.frac_compute_software_rnd[idx_prev],
+      self.frac_compute_training[idx_prev],
+    ], dtype=float)
 
-    # ------------------------------------------------------------
-    # Cool-down detection: check relative increase in automation
-    # over a window *T* years. If the increase is below a threshold
-    # *x*, mark the current timestep as being in cool-down.
-    # ------------------------------------------------------------
+    # ---------------- 3. RK-4 update -----------------------------------
+    dt = self.t_step
+    F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_capital', 1.0), dt)
+    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 1.0),  dt)
+    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 1.0), dt)
 
-    cooldown_window = getattr(self, 'cooldown_window', 1.0)      # years
-    cooldown_threshold = getattr(self, 'cooldown_threshold', 0.05)  # 5 % relative
+    # ---------------- 4. Store results ---------------------------------
+    # Capital
+    self.frac_capital_goods[t_idx]        = F_cap_new[0]
+    self.frac_capital_hardware_rnd[t_idx] = F_cap_new[1]
 
-    prev_cool = self.cooldown[t_idx-1] if t_idx > 1 else False
+    # Labour
+    self.frac_labour_goods[t_idx]         = F_lab_new[0]
+    self.frac_labour_hardware_rnd[t_idx]  = F_lab_new[1]
+    self.frac_labour_software_rnd[t_idx]  = F_lab_new[2]
+
+    # Compute
+    self.frac_compute_goods[t_idx]        = F_cmp_new[0]
+    self.frac_compute_hardware_rnd[t_idx] = F_cmp_new[1]
+    self.frac_compute_software_rnd[t_idx] = F_cmp_new[2]
+    self.frac_compute_training[t_idx]     = F_cmp_new[3]
+
+    # GWP-vs-compute split kept constant for now
+    self.frac_gwp_compute[t_idx] = self.frac_gwp_compute[idx_prev]
+
+    # House-keeping: mark ramp-up/cool-down flags as False
+    self.rampup[t_idx]   = False
     self.cooldown[t_idx] = False
-    window_idx = int(round(cooldown_window / self.t_step))
-    if self.cooldown_enabled and t_idx - 1 - window_idx >= 0:
-      auto_now = self.frac_tasks_automated_goods[t_idx-1]
 
-      # Do not enter cool-down once the economy is fully automated
-      if auto_now < 1.0:
-        auto_prev = self.frac_tasks_automated_goods[t_idx-1-window_idx]
-        if auto_prev > 0:
-          rel_inc = (auto_now - auto_prev) / auto_prev
-        else:
-          rel_inc = np.inf  # Treat as large increase if base is ~0
+    # -------------- 5. Sub-AGI / AGI timeline markers ------------------
+    if t_idx > 2:
+      t_year = self.index_to_time(t_idx)
+      if self.frac_automatable_tasks_goods_no_tradeoff[idx_prev] >= 0.2 and \
+         not self.frac_automatable_tasks_goods_no_tradeoff[idx_prev-1] >= 0.2:
+        self.sub_agi_year = t_year
 
-        self.cooldown[t_idx] = rel_inc < cooldown_threshold
+      if self.frac_automatable_tasks_goods_no_tradeoff[idx_prev] >= 1 and \
+         not self.frac_automatable_tasks_goods_no_tradeoff[idx_prev-1] >= 1:
+        self.agi_year = t_year
 
-        # Store the first calendar year that cooldown begins
-        if self.cooldown[t_idx] and not prev_cool:
-          self.cooldown_start = t_year
-      else:
-        # Fully automated – never cool down afterwards
-        self.cooldown[t_idx] = False
+    return
 
-    # When cooldown happens, override rampup to False
-    # (but preserve rampup_start for plotting purposes)
-    if self.cooldown[t_idx]:
-      self.rampup[t_idx] = False
-
-    def update_frac_input(current_frac, growth_param, growth_param_rampup, growth_param_cooldown, max_frac):
-      """Update a fractional input under normal, ramp-up, or cool-down."""
-      if self.rampup[t_idx]:
-        selected = growth_param_rampup
-      elif self.cooldown[t_idx]:
-        selected = growth_param_cooldown
-      else:
-        selected = growth_param
-
-      rate = self._param_value(selected, t_idx, t_year)
-      frac = current_frac * np.exp(self.t_step * rate)
-      return min(frac, max_frac)
-
-    # Hacky loop
-    frac_metrics = [
-      'frac_gwp_compute',
-      'frac_capital_hardware_rnd',
-      'frac_labour_hardware_rnd',
-      'frac_compute_hardware_rnd',
-      'frac_labour_software_rnd',
-      'frac_compute_software_rnd',
-      'frac_compute_training'
-      ]
-
-    for frac_metric in frac_metrics:
-      getattr(self, frac_metric)[t_idx] = \
-        update_frac_input(
-          getattr(self, frac_metric)[t_idx-1],
-          getattr(self, f'{frac_metric}_growth'),
-          getattr(self, f'{frac_metric}_growth_rampup'),
-          getattr(self, f'{frac_metric}_growth_cooldown', 0),
-          getattr(self, f'{frac_metric}_ceiling'),
-        )
-
-    # Cap the growth of the fraction of FLOP before rampup
-    if self.money_spent_training[t_idx-1] > self.money_cap_training_before_wakeup \
-    and not self.rampup[t_idx-1]:
-      self.frac_compute_training[t_idx] = self.frac_compute_training[t_idx-1]
-
-    # Goods production fractional inputs
-    self.frac_capital_goods[t_idx] = \
-      1 - self.frac_capital_hardware_rnd[t_idx]
-    self.frac_labour_goods[t_idx] = \
-      1 - self.frac_labour_hardware_rnd[t_idx] - self.frac_labour_software_rnd[t_idx]
-    self.frac_compute_goods[t_idx] = \
-      1 - self.frac_compute_hardware_rnd[t_idx] - self.frac_compute_software_rnd[t_idx] \
-        - self.frac_compute_training[t_idx]
- 
   def calculate_total_inputs(self, t_idx):
 
     # Compute
@@ -1979,6 +2003,17 @@ class SimulateTakeOff():
                 color=line_color,
                 label='Cool-down')
 
+    # New: always draw 20% automation for Goods using timeline_metrics
+    try:
+      auto20 = self.timeline_metrics.get('automation_gns_20%')
+    except Exception:
+      auto20 = None
+    if auto20 is not None and not np.isnan(auto20):
+      plt.axvline(auto20,
+                linestyle='-.',
+                color=line_color,
+                label='20% automation')
+
   def plot_compute_decomposition(self, new_figure = True, crop_after_full_automation = True, crop_at_year = None):
     """ Show the growth of the factors that drive compute
     """
@@ -2206,6 +2241,58 @@ class SimulateTakeOff():
       return param[years[0]]
 
     raise ValueError(f"Unsupported type for time-series parameter: {type(param)}")
+
+  @staticmethod
+  def replicator_step(F_prev, pi, kappa, dt):
+    """Runge–Kutta-4 step for the replicator ODE.
+
+    Parameters
+    ----------
+    F_prev : np.ndarray
+        Current allocation shares (must sum to 1).
+    pi : np.ndarray
+        Marginal-return indices for the same uses (dimension-matched to *F_prev*).
+        They are treated as *constant over the interval dt* – a good approximation
+        when dt is small (≤0.1 yr in all our default runs).
+    kappa : float
+        Speed parameter.
+    dt : float
+        Timestep length.
+
+    Returns
+    -------
+    np.ndarray
+        Updated allocation vector, renormalised to sum exactly to 1 and clipped
+        to the [0,1] simplex for numerical safety.
+    """
+    # Ensure numpy arrays of float64 for downstream stability
+    F_prev = np.asarray(F_prev, dtype=float)
+    pi     = np.asarray(pi,     dtype=float)
+
+    def _dFdt(F):
+      bar_pi = np.dot(F, pi)
+      return kappa * (pi - bar_pi) * F
+
+    k1 = _dFdt(F_prev)
+    k2 = _dFdt(F_prev + 0.5 * dt * k1)
+    k3 = _dFdt(F_prev + 0.5 * dt * k2)
+    k4 = _dFdt(F_prev +       dt * k3)
+
+    F_new = F_prev + (dt/6.0) * (k1 + 2*k2 + 2*k3 + k4)
+
+    # Numerical clean-up: keep inside simplex
+    F_new = np.clip(F_new, 0.0, None)
+    s = F_new.sum()
+    if s == 0:
+      # Pathological – fall back to equal weights
+      F_new[:] = 1.0 / len(F_new)
+    else:
+      F_new /= s
+    return F_new
+
+  # -------------------------------------------------------------------------
+  # Inside allocate_fractional_inputs: replace fixed growth with replicator.
+  # -------------------------------------------------------------------------
 
 if __name__ == "__main__":
   # Handle CLI arguments
