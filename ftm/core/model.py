@@ -1411,8 +1411,8 @@ class SimulateTakeOff():
     # ---------------- 3. RK-4 update -----------------------------------
     dt = self.t_step
     F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_capital', 0.1), dt)
-    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 1.0),  dt)
-    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 2.0), dt)
+    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 0.1),  dt)
+    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 0.1), dt)
 
     # ---------------- 4. Store results ---------------------------------
     # Capital
@@ -2320,6 +2320,50 @@ class SimulateTakeOff():
   # Inside allocate_fractional_inputs: replace fixed growth with replicator.
   # -------------------------------------------------------------------------
 
+  def plot_fraction_paths_overlay(self, save_path=None):
+    """Plot all non-goods fractional allocation paths over time (replicator).
+
+    Goods fractions are excluded; we overlay the following shares:
+      • frac_capital_hardware_rnd
+      • frac_labour_hardware_rnd
+      • frac_labour_software_rnd
+      • frac_compute_hardware_rnd
+      • frac_compute_software_rnd
+      • frac_compute_training
+    X-axis shows calendar years (shifted by +3 as in other plots) with tick
+    marks every five years.
+    """
+
+    series = {
+      'K→Hardware R&D'   : self.frac_capital_hardware_rnd,
+      'L→Hardware R&D'   : self.frac_labour_hardware_rnd,
+      'L→Software R&D'   : self.frac_labour_software_rnd,
+      'C→Hardware R&D'   : self.frac_compute_hardware_rnd,
+      'C→Software R&D'   : self.frac_compute_software_rnd,
+      'C→Training'       : self.frac_compute_training,
+    }
+
+    plt.figure(figsize=(14,8), dpi=80)
+    for label, arr in series.items():
+      plt.plot(self.timesteps, arr, label=label)
+
+    plt.ylim(0, 1)
+    plt.ylabel('Fraction of resource')
+    plt.title('Allocation fractions (replicator dynamics)')
+
+    # X-axis ticks every 5 years
+    ax = plt.gca()
+    ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+
+    self._plot_vlines()
+    plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+    plt.tight_layout()
+
+    if save_path is not None:
+      plt.savefig(save_path, dpi=300, bbox_inches='tight')
+      plt.close()
+    return
+
 if __name__ == "__main__":
   # Handle CLI arguments
   parser = init_cli_arguments()
@@ -2507,3 +2551,8 @@ if __name__ == "__main__":
     _customise_axis(ax)
     plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
+
+  # ----------------------------
+  # New overlay fraction plot
+  # ----------------------------
+  model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'))
