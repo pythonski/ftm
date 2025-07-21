@@ -765,6 +765,11 @@ class SimulateTakeOff():
     self.biggest_training_run[t_idx] = \
       self.compute[t_idx] * self.frac_compute_training[t_idx]
 
+    # Ensure it never decreases
+    if t_idx > 0:
+      self.biggest_training_run[t_idx] = max(self.biggest_training_run[t_idx],
+                                             self.biggest_training_run[t_idx-1])
+
     # Update index of automatable tasks
     self.automatable_tasks_goods_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_goods < self.biggest_training_run[t_idx])
     self.automatable_tasks_rnd_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_rnd < self.biggest_training_run[t_idx])
@@ -1228,7 +1233,7 @@ class SimulateTakeOff():
     self.rnd_input_software[t_idx] =\
       output_software * self.rnd_input_to_software_investment_factor
 
-  #############################################################################
+  ###########################################################################
 
   ## REINVEST OUTPUT IN INPUTS
   def reinvest_output_in_inputs(self, t_idx):
@@ -1406,7 +1411,7 @@ class SimulateTakeOff():
     # ---------------- 3. RK-4 update -----------------------------------
     dt = self.t_step
     F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_capital', 0.1), dt)
-    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 0.3),  dt)
+    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 1.0),  dt)
     F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 2.0), dt)
 
     # ---------------- 4. Store results ---------------------------------
@@ -1444,7 +1449,7 @@ class SimulateTakeOff():
         self.agi_year = t_year
 
     return
-
+ 
   def calculate_total_inputs(self, t_idx):
 
     # Compute
@@ -2199,11 +2204,28 @@ class SimulateTakeOff():
     colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     color_index = 0
 
+    x_vals = self.timesteps.data[:agi_idx]
+
     for type_index, frac_list in enumerate(fracs.values()):
       plt.subplot(len(fracs.values()), 1, type_index + 1)
-      for frac_index, (name, frac) in enumerate(frac_list.items()):
-        plt.plot(self.timesteps.data[:agi_idx], frac.data[:agi_idx], label = name, color = colors[color_index])
+
+      max_frac_val = 0.0
+      for name, frac in frac_list.items():
+        y_vals = frac.data[:agi_idx]
+        plt.plot(x_vals, y_vals, label=name, color=colors[color_index])
         color_index += 1
+        if len(y_vals):
+          max_frac_val = max(max_frac_val, np.max(y_vals))
+
+      # Cap y-axis slightly above the maximum observed fraction (never above 1)
+      y_max = max_frac_val * 1.05 if max_frac_val > 0 else 1.0
+      y_max = min(1.0, y_max)
+      plt.ylim(0, y_max)
+
+      # Show x-ticks every 5 years for clarity
+      ax = plt.gca()
+      ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+
       plt.legend()
 
     # Set the title for the whole plot
