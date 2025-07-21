@@ -1379,8 +1379,10 @@ class SimulateTakeOff():
       growth    = (gwp_now - gwp_prev2) / max(gwp_prev2, 1e-12)
       train_prev_share = self.frac_compute_training[idx_prev-1]
       pi_train = growth / max(train_prev_share, 1e-12)
+      pi_train *= getattr(self, 'training_payoff_scale', 1.0)
     else:
       pi_train = pi_compute_sw
+      pi_train *= getattr(self, 'training_payoff_scale', 1.0)
 
     pi_compute = np.array([
       self.compute_share_goods[idx_prev],
@@ -1412,7 +1414,71 @@ class SimulateTakeOff():
     dt = self.t_step
     F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_capital', 0.1), dt)
     F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 0.1),  dt)
-    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 0.1), dt)
+    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 0.3), dt)
+
+    # ------------------------------------------------------------------
+    # Enforce per-use ceilings (legacy constraints) on the new vectors
+    # ------------------------------------------------------------------
+    def _apply_caps(F: np.ndarray, caps: np.ndarray) -> np.ndarray:
+      """Project *F* onto the simplex under element-wise ceilings *caps*.
+
+      The function clips the vector to the specified *caps* and then
+      redistributes any overflow to components that still have capacity
+      remaining.  Components whose cap is *np.inf* are treated as having
+      unlimited head-room and will absorb any remaining overflow.
+      """
+
+      F_clipped = F.copy()
+      overflow = 0.0
+
+      # 1) Hard-clip to ceilings and collect overflow
+      for i, cap in enumerate(caps):
+        if F_clipped[i] > cap:
+          overflow += F_clipped[i] - cap
+          F_clipped[i] = cap
+
+      if overflow == 0.0:
+        # Nothing exceeded – early exit after renormalisation
+        F_clipped /= F_clipped.sum()
+        return F_clipped
+
+      # 2) Identify receivers (still below their caps)
+      headroom = caps - F_clipped
+      # Replace infinite head-room with 1.0 so that it participates in the
+      # weighting without creating NaNs.
+      headroom = np.where(np.isinf(headroom), 1.0, headroom)
+      mask = headroom > 1e-15
+
+      total_headroom = headroom[mask].sum()
+      if total_headroom < overflow - 1e-12:
+        raise RuntimeError("Sum of ceilings < 1 – cannot redistribute overflow")
+
+      # 3) Redistribute proportionally to head-room (or equally when only
+      # infinite caps are present since their head-room is set to 1.0 above).
+      F_clipped[mask] += overflow * headroom[mask] / total_headroom
+
+      # 4) Final renormalisation
+      F_clipped /= F_clipped.sum()
+      return F_clipped
+
+    # Per-resource ceiling vectors (np.inf == no cap)
+    cap_caps = np.array([np.inf, self.frac_capital_hardware_rnd_ceiling], dtype=float)
+    lab_caps = np.array([
+        np.inf,
+        self.frac_labour_hardware_rnd_ceiling,
+        self.frac_labour_software_rnd_ceiling,
+      ], dtype=float)
+    cmp_caps = np.array([
+        np.inf,
+        self.frac_compute_hardware_rnd_ceiling,
+        self.frac_compute_software_rnd_ceiling,
+        self.frac_compute_training_ceiling,
+      ], dtype=float)
+
+    # Apply the caps
+    F_cap_new = _apply_caps(F_cap_new, cap_caps)
+    F_lab_new = _apply_caps(F_lab_new, lab_caps)
+    F_cmp_new = _apply_caps(F_cmp_new, cmp_caps)
 
     # ---------------- 4. Store results ---------------------------------
     # Capital
