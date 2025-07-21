@@ -832,7 +832,8 @@ class SimulateTakeOff():
       # Ignore underflows (we are taking care of them below with np.maximum)
       runtime_requirements = automation_runtime_flops
       if runtime_training_tradeoff is not None:
-        runtime_requirements = runtime_requirements * (automation_training_flops/biggest_training_run)**runtime_training_tradeoff
+        safe_run = np.maximum(biggest_training_run, 1e-12)
+        runtime_requirements = runtime_requirements * (automation_training_flops/safe_run)**runtime_training_tradeoff
     runtime_requirements = np.maximum(1., runtime_requirements)  # Requirements cannot fall below 1
     return runtime_requirements
 
@@ -878,15 +879,17 @@ class SimulateTakeOff():
         )
 
     # Compute optimal task allocation
+    L_budget = max(1e-12, self.labour_goods[t_idx])
+    C_budget = max(1e-12, self.compute_goods[t_idx])
     self.labour_task_input_goods[t_idx][:], \
     self.compute_task_input_goods[t_idx][:] = \
       SimulateTakeOff.solve_allocation(
-          self.labour_goods[t_idx],
-          self.compute_goods[t_idx],
+          L_budget,
+          C_budget,
           self.labour_task_weights_goods,
           self.labour_substitution_goods,
           self.task_compute_to_labour_ratio_goods[t_idx],
-          self.automatable_tasks_goods[t_idx]
+          max(1, int(self.automatable_tasks_goods[t_idx]))
           )
 
     self.task_input_goods[t_idx][:] = \
@@ -932,8 +935,8 @@ class SimulateTakeOff():
     no_automation_labour_task_input_goods, \
     no_automation_compute_task_input_goods = \
       SimulateTakeOff.solve_allocation(
-          self.labour_goods[t_idx],
-          self.compute_goods[t_idx],
+          L_budget,
+          C_budget,
           self.labour_task_weights_goods,
           self.labour_substitution_goods,
           self.task_compute_to_labour_ratio_goods[t_idx],
@@ -1000,15 +1003,17 @@ class SimulateTakeOff():
         )
 
     # Compute optimal task allocation
+    L_budget = max(1e-12, self.labour_hardware_rnd[t_idx])
+    C_budget = max(1e-12, self.compute_hardware_rnd[t_idx])
     self.labour_task_input_hardware_rnd[t_idx][:], \
     self.compute_task_input_hardware_rnd[t_idx][:] = \
       SimulateTakeOff.solve_allocation(
-          self.labour_hardware_rnd[t_idx],
-          self.compute_hardware_rnd[t_idx],
+          L_budget,
+          C_budget,
           self.labour_task_weights_hardware_rnd,
           self.labour_substitution_rnd,
           self.task_compute_to_labour_ratio_rnd[t_idx],
-          self.automatable_tasks_rnd[t_idx]
+          max(1, int(self.automatable_tasks_rnd[t_idx]))
           )
 
     self.task_input_hardware_rnd[t_idx][:] = \
@@ -1056,8 +1061,8 @@ class SimulateTakeOff():
     no_automation_labour_task_input_rnd, \
     no_automation_compute_task_input_rnd = \
       SimulateTakeOff.solve_allocation(
-          self.labour_hardware_rnd[t_idx],
-          self.compute_hardware_rnd[t_idx],
+          L_budget,
+          C_budget,
           self.labour_task_weights_hardware_rnd,
           self.labour_substitution_rnd,
           self.task_compute_to_labour_ratio_rnd[t_idx],
@@ -1126,15 +1131,17 @@ class SimulateTakeOff():
     
     
     # Compute optimal task allocation
+    L_budget = max(1e-12, self.labour_software_rnd[t_idx])
+    C_budget = max(1e-12, self.compute_software_rnd[t_idx])
     self.labour_task_input_software_rnd[t_idx][:], \
     self.compute_task_input_software_rnd[t_idx][:] = \
       SimulateTakeOff.solve_allocation(
-          self.labour_software_rnd[t_idx],
-          self.compute_software_rnd[t_idx],
+          L_budget,
+          C_budget,
           self.labour_task_weights_software_rnd,
           self.labour_substitution_rnd,
           self.task_compute_to_labour_ratio_rnd[t_idx],
-          self.automatable_tasks_rnd[t_idx]
+          max(1, int(self.automatable_tasks_rnd[t_idx]))
           )
 
     self.task_input_software_rnd[t_idx][:] = \
@@ -1182,8 +1189,8 @@ class SimulateTakeOff():
     no_automation_labour_task_input_software_rnd, \
     no_automation_compute_task_input_software_rnd = \
       SimulateTakeOff.solve_allocation(
-          self.labour_software_rnd[t_idx],
-          self.compute_software_rnd[t_idx],
+          L_budget,
+          C_budget,
           self.labour_task_weights_software_rnd,
           self.labour_substitution_rnd,
           self.task_compute_to_labour_ratio_rnd[t_idx],
@@ -1398,9 +1405,9 @@ class SimulateTakeOff():
 
     # ---------------- 3. RK-4 update -----------------------------------
     dt = self.t_step
-    F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_capital', 1.0), dt)
-    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 1.0),  dt)
-    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 1.0), dt)
+    F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_capital', 0.1), dt)
+    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 0.3),  dt)
+    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 2.0), dt)
 
     # ---------------- 4. Store results ---------------------------------
     # Capital
@@ -2280,14 +2287,11 @@ class SimulateTakeOff():
 
     F_new = F_prev + (dt/6.0) * (k1 + 2*k2 + 2*k3 + k4)
 
-    # Numerical clean-up: keep inside simplex
+    # Numerical clean-up: keep inside simplex and avoid exact zeros
     F_new = np.clip(F_new, 0.0, None)
-    s = F_new.sum()
-    if s == 0:
-      # Pathological – fall back to equal weights
-      F_new[:] = 1.0 / len(F_new)
-    else:
-      F_new /= s
+    eps = 1e-12
+    F_new += eps
+    F_new /= F_new.sum()
     return F_new
 
   # -------------------------------------------------------------------------
