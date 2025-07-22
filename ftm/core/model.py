@@ -166,9 +166,6 @@ class SimulateTakeOff():
 
       # --- NEW ---
       allocation_rule = 'replicator',  # 'replicator' or 'legacy'
-      # Plotting – if provided caps all x-axes at this calendar year.
-      # None ⇒ cap automatically 1 yr past full (100 %) automation.
-      t_right = None,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -1901,18 +1898,6 @@ class SimulateTakeOff():
   def compute_metrics(self):
     self.compute_takeoff_metrics()
     self.compute_timeline_metrics()
-+
-+    # ---------------------------------------------------------------
-+    # Determine global x-axis cap for all subsequent plots
-+    # ---------------------------------------------------------------
-+    if getattr(self, 't_right', None) is not None:
-+      self.plot_cap_year = self.t_right
-+    else:
-+      auto_year = self.timeline_metrics.get('automation_gns_100%')
-+      if auto_year is not None and not np.isnan(auto_year):
-+        self.plot_cap_year = auto_year + 1  # one year after full automation
-+      else:
-+        self.plot_cap_year = None
 
   timeline_metrics = [
     'sub_agi_year',
@@ -2443,30 +2428,6 @@ class SimulateTakeOff():
     if save_path is not None:
       plt.savefig(save_path, dpi=300, bbox_inches='tight')
       plt.close()
-    return
-
-  # ---------------------------------------------------------------------
-  # Plot helpers
-  # ---------------------------------------------------------------------
-
-  def _apply_x_cap(self, ax, year_shift: float = 0.0):
-    """Apply a global right-hand x-axis limit if specified.
-
-    Parameters
-    ----------
-    ax : matplotlib axis
-        Axis to which the limit will be applied.
-    year_shift : float, optional
-        Amount that tick-labels add to the underlying coordinate (see existing
-        plots that use *year_shift=3*).  We therefore subtract this shift when
-        converting a *calendar* cap year to the internal coordinate frame.
-    """
-    cap_year = getattr(self, 'plot_cap_year', None)
-    if cap_year is None or np.isnan(cap_year):
-      return  # nothing to do
-
-    # Underlying x-coordinate is calendar_year − year_shift
-    ax.set_xlim(right=cap_year - year_shift)
     return
 
 if __name__ == "__main__":
