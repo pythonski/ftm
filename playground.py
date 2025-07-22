@@ -20,6 +20,21 @@ with open(_DEFAULT_JSON, "r") as f:
 _SIG = inspect.signature(SimulateTakeOff.__init__)
 _PARAM_NAMES = [p for p in _SIG.parameters if p != "self"]
 
+# Legacy parameters we hide from the UI but still pass with default values
+_EXCLUDE_PATTERNS = [
+    "_growth",        # any *_growth* parameter
+    "rampup",         # ramp-up related options
+    "cooldown",       # cool-down related options
+    "trigger",        # ramp-up trigger
+]
+
+# Defaults for the replicator speed parameters (not part of __init__)
+_DEFAULT_KAPPA = {
+    "kappa_capital": 0.1,
+    "kappa_labour": 0.1,
+    "kappa_compute": 0.3,
+}
+
 # -----------------------------------------------------------------------------
 # Sidebar – parameter input helpers
 # -----------------------------------------------------------------------------
@@ -70,18 +85,35 @@ st.sidebar.markdown("---")
 user_params = {}
 for key in _PARAM_NAMES:
     default_val = params.get(key, _SIG.parameters[key].default)
-    # Skip *args we really don't want to expose (e.g. t_start etc.) if default is inspect._empty
+
+    # Skip parameters with no default (shouldn't happen) or missing baseline value
     if default_val is inspect._empty:
         continue
-    val = _sidebar_input(key, default_val)
+
+    # Decide whether to expose in the UI
+    skip_ui = any(pat in key for pat in _EXCLUDE_PATTERNS)
+
+    if skip_ui:
+        val = default_val  # keep baseline value silently
+    else:
+        val = _sidebar_input(key, default_val)
+
     # Preserve integer type for parameters whose default is int (and not bool)
     if isinstance(default_val, int) and not isinstance(default_val, bool):
         try:
             val = int(val)
         except Exception:
-            # Fallback to original if conversion fails
             pass
+
     user_params[key] = val
+
+# -----------------------------------------------------------------------------
+# Replicator kappa controls
+# -----------------------------------------------------------------------------
+st.sidebar.subheader("Replicator κ parameters")
+kappa_params = {}
+for kappa_name, kappa_default in _DEFAULT_KAPPA.items():
+    kappa_params[kappa_name] = st.sidebar.number_input(kappa_name, 0.0, 5.0, kappa_default, step=0.05)
 
 # Download current parameters
 st.sidebar.markdown("---")
@@ -99,7 +131,15 @@ if "model" not in st.session_state:
 if st.button("Run simulation"):
     # Construct and run model
     try:
+        # Ensure replicator allocation rule is active
+        user_params["allocation_rule"] = "replicator"
+
         model = SimulateTakeOff(**user_params)
+
+        # Inject kappa parameters
+        for k_name, k_val in kappa_params.items():
+            setattr(model, k_name, k_val)
+
         model.run_simulation()
         st.session_state.model = model
     except Exception as e:
@@ -132,9 +172,9 @@ if model is not None:
 
     # 5) Automation percent (Goods & R&D) – bespoke plot
     plt.figure(figsize=(10, 6), dpi=80)
-    x = model.timesteps
-    plt.plot(x, model.frac_tasks_automated_goods * 100, label="Goods", color="blue")
-    plt.plot(x, model.frac_tasks_automated_rnd * 100, label="R&D", color="orange")
+    x = model.timesteps  # type: ignore[attr-defined]
+    plt.plot(x, model.frac_tasks_automated_goods * 100, label="Goods", color="blue")  # type: ignore[attr-defined]
+    plt.plot(x, model.frac_tasks_automated_rnd * 100, label="R&D", color="orange")  # type: ignore[attr-defined]
     plt.ylabel("Tasks automated [%]")
     plt.ylim(0, 100)
     model._plot_vlines()
