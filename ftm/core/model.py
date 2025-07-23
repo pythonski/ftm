@@ -160,12 +160,15 @@ class SimulateTakeOff():
       frac_compute_training_growth_cooldown = -0.25,
 
       # Cool-down trigger parameters
-      cooldown_threshold = 0.25,
+      cooldown_threshold = 0.6,
       cooldown_window = 2,
       cooldown_enabled = True,
 
       # --- NEW ---
       allocation_rule = 'replicator',  # 'replicator' or 'legacy'
+      # --- NEW: cooldown parameters ---
+      cooldown_payoff_scale = 0.5,
+      cooldown_goods_boost = 0.0,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -442,6 +445,10 @@ class SimulateTakeOff():
 
     # Cool-down phase indicator (mirrors ramp-up but for slow automation periods)
     self.state_def.cooldown = self.state_var(dtype=bool)
+    
+    # ROI tracking for year-on-year cooldown
+    self.state_def.roi_ai_yearly = self.state_var()
+    self.state_def.roi_below_years = self.state_var(dtype=int)
 
   def create_simulation_state_total_input(self):
     self.state_def.capital = self.state_var()
@@ -756,6 +763,10 @@ class SimulateTakeOff():
 
     # Initialise cool-down state
     self.cooldown[0] = False
+    
+    # Initialize ROI tracking
+    self.roi_ai_yearly[0] = np.inf
+    self.roi_below_years[0] = 0
 
   #############################################################################
 
@@ -1350,6 +1361,8 @@ class SimulateTakeOff():
         getattr(self, name)[t_idx] = getattr(self, name)[idx_prev]
       self.rampup[t_idx] = False
       self.cooldown[t_idx] = False
+      self.roi_ai_yearly[t_idx] = self.roi_ai_yearly[idx_prev]
+      self.roi_below_years[t_idx] = self.roi_below_years[idx_prev]
       return
 
     # ---------------- REPPLICATOR ----------------
@@ -1379,10 +1392,10 @@ class SimulateTakeOff():
       growth    = (gwp_now - gwp_prev2) / max(gwp_prev2, 1e-12)
       train_prev_share = self.frac_compute_training[idx_prev-1]
       pi_train = growth / max(train_prev_share, 1e-12)
-      pi_train *= getattr(self, 'training_payoff_scale', 1.0)
+      #pi_train *= getattr(self, 'training_payoff_scale', 1.0)
     else:
       pi_train = pi_compute_sw
-      pi_train *= getattr(self, 'training_payoff_scale', 1.0)
+      #pi_train *= getattr(self, 'training_payoff_scale', 1.0)
 
     pi_compute = np.array([
       self.compute_share_goods[idx_prev],
@@ -1409,6 +1422,78 @@ class SimulateTakeOff():
       self.frac_compute_software_rnd[idx_prev],
       self.frac_compute_training[idx_prev],
     ], dtype=float)
+
+    # ---------------- 2.1  ROI-based cooldown trigger (year-on-year) -------------------
+    cooldown_on = False  # default
+
+    if self.cooldown_enabled:
+      t_year = self.index_to_time(t_idx)
+      
+      # Check if we're at a year boundary (integer year)
+      is_year_boundary = abs(t_year - round(t_year)) < 0.01  # within 0.01 years of integer
+      
+      if is_year_boundary:
+        # Compute ROI at year boundary
+        total_ai_frac = (
+          F_cap_prev[1] +            # Capital → HW R&D
+          F_lab_prev[1:].sum() +     # Labour  → HW+SW R&D
+          F_cmp_prev[1:].sum()       # Compute → HW+SW R&D + Training
+        )
+
+        if total_ai_frac > 0:
+          roi_ai = (
+            pi_capital[1] * F_cap_prev[1] +
+            np.dot(pi_labour[1:], F_lab_prev[1:]) +
+            np.dot(pi_compute[1:], F_cmp_prev[1:])
+          ) / total_ai_frac
+        else:
+          roi_ai = np.inf  # no AI allocation yet
+        
+        # Store ROI for this year
+        self.roi_ai_yearly[t_idx] = roi_ai
+        
+        # Update consecutive years counter
+        if roi_ai < self.cooldown_threshold:
+          self.roi_below_years[t_idx] = self.roi_below_years[idx_prev] + 1
+        else:
+          self.roi_below_years[t_idx] = 0
+        
+        # Print ROI at year boundary
+        print(f"Year {int(t_year)}: ROI_AI = {roi_ai:.3f}, threshold = {self.cooldown_threshold:.3f}")
+        
+        # Check cooldown condition
+        cooldown_on = self.roi_below_years[t_idx] >= self.cooldown_window
+        
+        # Print cooldown status
+        if cooldown_on:
+          print(f"  → COOLDOWN ACTIVE! (years below threshold: {self.roi_below_years[t_idx]})")
+        elif self.roi_below_years[t_idx] > 0:
+          print(f"  → ROI below threshold for {self.roi_below_years[t_idx]} years")
+      else:
+        # Not at year boundary, copy previous values
+        self.roi_ai_yearly[t_idx] = self.roi_ai_yearly[idx_prev]
+        self.roi_below_years[t_idx] = self.roi_below_years[idx_prev]
+        cooldown_on = self.cooldown[idx_prev]  # maintain cooldown state
+
+      # When active, down-scale AI payoffs and optionally boost goods
+      if cooldown_on:
+        D = getattr(self, 'cooldown_payoff_scale', 0.5)
+        epsilon = getattr(self, 'cooldown_goods_boost', 0.0)
+
+        # Scale AI uses (indices ≥1) for each resource
+        pi_capital[1] *= D
+        pi_labour[1:] *= D
+        pi_compute[1:] *= D
+
+        # Optional goods boost
+        boost_factor = 1.0 + epsilon
+        pi_capital[0] *= boost_factor
+        pi_labour[0]   *= boost_factor
+        pi_compute[0]  *= boost_factor
+
+        # Record the first timestep entering cooldown
+        if self.cooldown_start is None:
+          self.cooldown_start = self.index_to_time(t_idx)
 
     # ---------------- 3. RK-4 update -----------------------------------
     dt = self.t_step
@@ -1499,9 +1584,9 @@ class SimulateTakeOff():
     # GWP-vs-compute split kept constant for now
     self.frac_gwp_compute[t_idx] = self.frac_gwp_compute[idx_prev]
 
-    # House-keeping: mark ramp-up/cool-down flags as False
-    self.rampup[t_idx]   = False
-    self.cooldown[t_idx] = False
+    # House-keeping: set flags
+    self.rampup[t_idx] = False
+    self.cooldown[t_idx] = cooldown_on
 
     # -------------- 5. Sub-AGI / AGI timeline markers ------------------
     if t_idx > 2:

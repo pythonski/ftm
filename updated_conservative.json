@@ -76,7 +76,7 @@
   "frac_labour_software_rnd_growth_cooldown": -0.1,
   "frac_compute_software_rnd_growth_cooldown": -0.15,
   "frac_compute_training_growth_cooldown": -0.3,
-  "cooldown_threshold": 0.25,
+  "cooldown_threshold": 0.9,
   "cooldown_window": 1,
   "cooldown_enabled": true
 }
