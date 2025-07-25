@@ -494,8 +494,9 @@ def init_cli_arguments():
   parser.add_argument(
     "-j",
     "--param-json",
+    nargs="+",  # allow one or more JSON files
     default=None,
-    help="Path to a JSON file containing simulation parameters. If provided, this overrides the parameters read from the spreadsheet."
+    help="Path(s) to one or more JSON files containing simulation parameters. If multiple JSON files are provided the simulator will run each scenario and generate overlay plots for comparison."
   )
 
   parser.add_argument(

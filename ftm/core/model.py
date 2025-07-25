@@ -5,6 +5,7 @@ import pandas as pd
 import math
 import matplotlib.ticker as _mticker
 import os
+import sys
 
 from . import utils
 from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
@@ -60,27 +61,6 @@ class SimulateTakeOff():
       rnd_parallelization_penalty,
       hardware_delay,
 
-      # Fractional inputs
-      frac_capital_hardware_rnd_growth,
-      frac_labour_hardware_rnd_growth,
-      frac_compute_hardware_rnd_growth,
-
-      frac_labour_software_rnd_growth,
-      frac_compute_software_rnd_growth,
-
-      frac_gwp_compute_growth,
-      frac_compute_training_growth,
-
-      frac_capital_hardware_rnd_growth_rampup,
-      frac_labour_hardware_rnd_growth_rampup,
-      frac_compute_hardware_rnd_growth_rampup,
-
-      frac_labour_software_rnd_growth_rampup,
-      frac_compute_software_rnd_growth_rampup,
-
-      frac_gwp_compute_growth_rampup,
-      frac_compute_training_growth_rampup,
-
       frac_capital_hardware_rnd_ceiling,
       frac_labour_hardware_rnd_ceiling,
       frac_compute_hardware_rnd_ceiling,
@@ -115,16 +95,38 @@ class SimulateTakeOff():
       initial_compute_share_rnd,
 
       # Other
-      rampup_trigger,
       initial_capital_growth,
       labour_growth,
       tfp_growth,
       compute_depreciation,
       money_cap_training_before_wakeup,
 
+      # Fractional inputs (optional with defaults for replicator framework)
+      frac_capital_hardware_rnd_growth = 0,
+      frac_labour_hardware_rnd_growth = 0,
+      frac_compute_hardware_rnd_growth = 0,
+
+      frac_labour_software_rnd_growth = 0,
+      frac_compute_software_rnd_growth = 0,
+
+      frac_gwp_compute_growth = 0,
+      frac_compute_training_growth = 0,
+
+      frac_capital_hardware_rnd_growth_rampup = 0,
+      frac_labour_hardware_rnd_growth_rampup = 0,
+      frac_compute_hardware_rnd_growth_rampup = 0,
+
+      frac_labour_software_rnd_growth_rampup = 0,
+      frac_compute_software_rnd_growth_rampup = 0,
+
+      frac_gwp_compute_growth_rampup = 0,
+      frac_compute_training_growth_rampup = 0,
+
       # Gap steepness (each how many OOM the requirements distribution jumps)
       training_requirements_steepness = 0,
       runtime_requirements_steepness = 0,
+
+      rampup_trigger = 0,
 
       # Simulation resolution
       t_start = None,
@@ -169,6 +171,14 @@ class SimulateTakeOff():
       # --- NEW: cooldown parameters ---
       cooldown_payoff_scale = 0.5,
       cooldown_goods_boost = 0.0,
+      
+      # --- NEW: replicator dynamics parameters ---
+      kappa_hardware = 0.1,
+      kappa_labour = 0.1,
+      kappa_compute = 0.3,
+      
+      # Plot customization
+      t_cap = None,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -1497,7 +1507,7 @@ class SimulateTakeOff():
 
     # ---------------- 3. RK-4 update -----------------------------------
     dt = self.t_step
-    F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_capital', 0.1), dt)
+    F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_hardware', 0.1), dt)
     F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 0.1),  dt)
     F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 0.3), dt)
 
@@ -2100,7 +2110,7 @@ class SimulateTakeOff():
 
   ## VISUALIZATION ##
 
-  def plot(self, metric, plot_growth = False, new_figure=True, line_color='black', crop_after_full_automation = True, year_shift=0):
+  def plot(self, metric, plot_growth = False, new_figure=True, line_color='black', crop_after_full_automation = True, year_shift=0, t_cap=None):
     """ Plot a metric over time.
         Eg gwp, compute, capital, labour, hardware_efficiency, software, hardware
     """
@@ -2113,6 +2123,12 @@ class SimulateTakeOff():
                 if not np.isnan(full_automation_year) and crop_after_full_automation else self.t_idx
       x = x[:idx_end]
       y = getattr(self, metric)[:idx_end]
+
+    # Apply t_cap if specified
+    if t_cap is not None:
+      idx_cap = min(self.time_to_index(t_cap), self.t_idx)
+      x = x[:idx_cap]
+      y = y[:idx_cap]
 
     if plot_growth:
       # Plot annual growth
@@ -2177,7 +2193,7 @@ class SimulateTakeOff():
                 color=line_color,
                 label='20% automation')
 
-  def plot_compute_decomposition(self, new_figure = True, crop_after_full_automation = True, crop_at_year = None):
+  def plot_compute_decomposition(self, new_figure = True, crop_after_full_automation = True, crop_at_year = None, t_cap = None):
     """ Show the growth of the factors that drive compute
     """
 
@@ -2190,6 +2206,8 @@ class SimulateTakeOff():
     reference_idx = self.time_to_index(self.rampup_start) if self.rampup_start is not None else 0
     if crop_at_year is not None:
       end_idx = self.time_to_index(crop_at_year)
+    elif t_cap is not None:
+      end_idx = min(self.time_to_index(t_cap), self.t_idx)
     else:
       end_idx = min(self.time_to_index(full_automation_year+5), self.t_idx) if not np.isnan(full_automation_year) and crop_after_full_automation else self.t_idx
 
@@ -2471,7 +2489,7 @@ class SimulateTakeOff():
   # Inside allocate_fractional_inputs: replace fixed growth with replicator.
   # -------------------------------------------------------------------------
 
-  def plot_fraction_paths_overlay(self, save_path=None):
+  def plot_fraction_paths_overlay(self, save_path=None, t_cap=None):
     """Plot all non-goods fractional allocation paths over time (replicator).
 
     Goods fractions are excluded; we overlay the following shares:
@@ -2494,9 +2512,17 @@ class SimulateTakeOff():
       'C→Training'       : self.frac_compute_training,
     }
 
+    # Apply t_cap if specified
+    if t_cap is not None:
+      idx_cap = min(self.time_to_index(t_cap), self.t_idx)
+      x = self.timesteps[:idx_cap]
+      series = {label: arr[:idx_cap] for label, arr in series.items()}
+    else:
+      x = self.timesteps
+
     plt.figure(figsize=(14,8), dpi=80)
     for label, arr in series.items():
-      plt.plot(self.timesteps, arr, label=label)
+      plt.plot(x, arr, label=label)
 
     plt.ylim(0, 1)
     plt.ylabel('Fraction of resource')
@@ -2520,16 +2546,261 @@ if __name__ == "__main__":
   parser = init_cli_arguments()
   args = handle_cli_arguments(parser)
 
-  # Determine parameters source (JSON file vs spreadsheet)
-  if getattr(args, 'param_json', None):
-    title, json_params = utils.load_parameters_from_json(args.param_json)
+  # ------------------------------------------------------------------
+  # Determine parameters source (one or more JSON files vs spreadsheet)
+  # ------------------------------------------------------------------
+
+  param_jsons = getattr(args, 'param_json', None)
+
+  if param_jsons:
+    # Ensure we always work with a list
+    if not isinstance(param_jsons, (list, tuple)):
+      param_jsons = [param_jsons]
+
+    # --------------------------------------------------------------
+    # MULTI-SCENARIO MODE  –  overlay plots when >1 JSON supplied
+    # --------------------------------------------------------------
+    if len(param_jsons) > 1:
+      import sys, numpy as np
+
+      models = []  # List[(title, SimulateTakeOff)]
+      for json_path in param_jsons:
+        title, json_params = utils.load_parameters_from_json(json_path)
+        if title is None:
+          title = os.path.splitext(os.path.basename(json_path))[0]
+        m = SimulateTakeOff(**json_params, title=title)
+        m.run_simulation()
+        models.append((title, m))
+
+      # ----------------- Overlay plotting helpers -----------------
+      _BASE_PLOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+      overlay_dir = os.path.join(_BASE_PLOT_DIR, 'overlay_plots')
+      os.makedirs(overlay_dir, exist_ok=True)
+
+      colors = plt.rcParams['axes.prop_cycle'].by_key()['color']
+      _YEAR_SHIFT = 3  # All x-axes are shifted by +3 in existing figures
+
+      def _shift_x():
+        ax = plt.gca()
+        ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
+        ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+
+      # Get t_cap from the first model (assuming all models have the same t_cap)
+      t_cap = getattr(models[0][1], 't_cap', None) if models else None
+
+      # 1) GWP overlay ------------------------------------------------
+      plt.figure(figsize=(14, 8), dpi=80)
+      for idx, (name, m) in enumerate(models):
+        if t_cap is not None:
+          idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+          x = m.timesteps[:idx_cap]
+          y = m.gwp[:idx_cap]
+        else:
+          x = m.timesteps
+          y = m.gwp
+        plt.plot(x, y, label=name, color=colors[idx % len(colors)])
+      plt.yscale('log')
+      plt.title('GWP over time – overlay')
+      plt.legend()
+      _shift_x()
+      plt.savefig(os.path.join(overlay_dir, 'gwp.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+
+      # 2) Automation percentage overlay -----------------------------
+      plt.figure(figsize=(14, 8), dpi=80)
+      for idx, (name, m) in enumerate(models):
+        color = colors[idx % len(colors)]
+        full_auto_year = m.timeline_metrics['automation_gns_100%']
+        idx_end = m.t_idx if np.isnan(full_auto_year) else min(m.time_to_index(full_auto_year + 1), m.t_idx)
+        
+        # Apply t_cap if specified
+        if t_cap is not None:
+          idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+          idx_end = min(idx_end, idx_cap)
+        
+        x_vals = m.timesteps[:idx_end]
+        plt.plot(x_vals, m.frac_tasks_automated_goods[:idx_end] * 100,
+                 label=name, color=color)
+      plt.ylabel('Percentage of tasks automated')
+      plt.ylim(0, 100)
+      plt.title('Automation percentage over time – overlay')
+      plt.gca().yaxis.set_major_locator(_mticker.MultipleLocator(5))
+      plt.legend()
+      _shift_x()
+      plt.tight_layout()
+      plt.savefig(os.path.join(overlay_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+
+      # 3) Largest training run overlay ------------------------------
+      plt.figure(figsize=(14, 8), dpi=80)
+      for idx, (name, m) in enumerate(models):
+        color = colors[idx % len(colors)]
+        # Apply t_cap if specified
+        if t_cap is not None:
+          idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+          x = m.timesteps[:idx_cap]
+          y = m.biggest_training_run[:idx_cap]
+        else:
+          x = m.timesteps
+          y = m.biggest_training_run
+        plt.plot(x, y, label=name, color=color)
+      plt.yscale('log')
+      plt.title('Largest training run over time – overlay')
+      plt.legend()
+      _shift_x()
+      plt.savefig(os.path.join(overlay_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+
+      # Exit – skip legacy per-scenario plotting
+      sys.exit(0)
+
+    # --------------------------------------------------------------
+    # SINGLE JSON → create folder and save plots
+    # --------------------------------------------------------------
+    json_path = param_jsons[0]
+    title, json_params = utils.load_parameters_from_json(json_path)
     model = SimulateTakeOff(**json_params, title=title)
+    
+    # Create folder named after the title for saving plots
+    if title:
+      # Use title as folder name, sanitize for filesystem
+      import re
+      safe_title = re.sub(r'[^\w\-_.]', '_', title)
+      plot_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', safe_title))
+    else:
+      # Fallback to default plots directory
+      plot_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'plots'))
+    
+    # Create directory (overwrite if exists)
+    os.makedirs(plot_dir, exist_ok=True)
+    
+    # Run simulation
+    model.run_simulation()
+    
+    # Generate and save all required plots
+    _YEAR_SHIFT = 3  # All x-axes are shifted by +3 in existing figures
+    
+    def _shift_x():
+      ax = plt.gca()
+      ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
+      ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+    
+    # 1) GWP plot
+    plt.figure(figsize=(14, 8), dpi=80)
+    # Apply t_cap if specified
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      x = model.timesteps[:idx_cap]
+      y = model.gwp[:idx_cap]
+    else:
+      x = model.timesteps
+      y = model.gwp
+    plt.plot(x, y, label='GWP', color='black')
+    plt.yscale('log')
+    plt.title('GWP over time')
+    plt.legend()
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'gwp.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+    
+    # 2) Automation percentage plot
+    plt.figure(figsize=(14, 8), dpi=80)
+    full_auto_year = model.timeline_metrics['automation_gns_100%']
+    idx_end = model.t_idx if np.isnan(full_auto_year) else min(model.time_to_index(full_auto_year + 1), model.t_idx)
+    
+    # Apply t_cap if specified
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      idx_end = min(idx_end, idx_cap)
+    
+    x_vals = model.timesteps[:idx_end]
+    plt.plot(x_vals, model.frac_tasks_automated_goods[:idx_end] * 100, label='Goods', color='blue')
+    plt.plot(x_vals, model.frac_tasks_automated_rnd[:idx_end] * 100, label='R&D', color='orange')
+    plt.ylabel('Percentage of tasks automated')
+    plt.ylim(0, 100)
+    plt.title('Automation percentage over time')
+    plt.gca().yaxis.set_major_locator(_mticker.MultipleLocator(5))
+    plt.legend()
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+    
+    # 3) Largest training run plot
+    plt.figure(figsize=(14, 8), dpi=80)
+    # Apply t_cap if specified
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      x = model.timesteps[:idx_cap]
+      y = model.biggest_training_run[:idx_cap]
+    else:
+      x = model.timesteps
+      y = model.biggest_training_run
+    plt.plot(x, y, label='Largest training run', color='green')
+    plt.yscale('log')
+    plt.title('Largest training run over time')
+    plt.legend()
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+    
+    # 4) Largest training run growth plot
+    delta_idx = int(1 / model.t_step)
+    if model.t_idx > delta_idx:
+      # Apply t_cap if specified
+      if getattr(model, 't_cap', None) is not None:
+        idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+        x_lr_growth = model.timesteps[delta_idx:idx_cap]
+        # Ensure both arrays have the same length for broadcasting
+        y_lr_growth = np.log(model.biggest_training_run[delta_idx:idx_cap] / model.biggest_training_run[:len(model.biggest_training_run[delta_idx:idx_cap])])
+      else:
+        x_lr_growth = model.timesteps[delta_idx:]
+        # Ensure both arrays have the same length for broadcasting
+        y_lr_growth = np.log(model.biggest_training_run[delta_idx:] / model.biggest_training_run[:len(model.biggest_training_run)-delta_idx])
+      
+      plt.figure(figsize=(14, 8), dpi=80)
+      plt.plot(x_lr_growth, y_lr_growth, color='green', label='Largest training run growth')
+      plt.title('Largest training run yearly growth rate')
+      plt.ylabel('ln growth per year')
+      plt.legend()
+      _shift_x()
+      plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+    
+    # 5) GWP growth plot
+    if model.t_idx > delta_idx:
+      # Apply t_cap if specified
+      if getattr(model, 't_cap', None) is not None:
+        idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+        x_growth = model.timesteps[delta_idx:idx_cap]
+        # Ensure both arrays have the same length for broadcasting
+        y_growth = np.log(model.gwp[delta_idx:idx_cap] / model.gwp[:len(model.gwp[delta_idx:idx_cap])])
+      else:
+        x_growth = model.timesteps[delta_idx:]
+        # Ensure both arrays have the same length for broadcasting
+        y_growth = np.log(model.gwp[delta_idx:] / model.gwp[:len(model.gwp)-delta_idx])
+      
+      plt.figure(figsize=(14, 8), dpi=80)
+      plt.plot(x_growth, y_growth, color='black', label='GWP growth')
+      plt.title('GWP yearly growth rate')
+      plt.ylabel('ln growth per year')
+      plt.legend()
+      _shift_x()
+      plt.savefig(os.path.join(plot_dir, 'gwp_growth.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+    
+    # 6) Fractions overlay plot
+    model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
+    
+    print(f"All plots saved to: {plot_dir}")
+    
+    # Exit after saving plots for single JSON
+    sys.exit(0)
+
   else:
-    # Retrieve parameter estimates from spreadsheet
+    # Retrieve parameter estimates from spreadsheet (legacy path)
     parameter_table = get_parameter_table(tradeoff_enabled="from_spreadsheet")
-    best_guess_parameters = {parameter : row['Best guess'] for parameter, row in parameter_table.iterrows()}
+    best_guess_parameters = {parameter: row['Best guess'] for parameter, row in parameter_table.iterrows()}
     model = SimulateTakeOff(**best_guess_parameters)
-    # Ensure `title` is always defined so that plot customisations work
     title = getattr(model, 'title', None)
 
   model.run_simulation()
@@ -2545,7 +2816,7 @@ if __name__ == "__main__":
   _PLOT_CAP_YEAR = 2100
   _PLOT_CAP_X = _PLOT_CAP_YEAR - _YEAR_SHIFT  # coordinate after shift
 
-  def _customise_axis(ax):
+  def _customise_axis(ax, t_cap=None):
     """Apply axis customizations."""
     _PLOT_START_YEAR = 2025
     _PLOT_START_X = _PLOT_START_YEAR - _YEAR_SHIFT # This is 2022
@@ -2553,7 +2824,15 @@ if __name__ == "__main__":
     # Set the left boundary for all cases
     ax.set_xlim(left=_PLOT_START_X)
 
-    if updated_conservative:
+    # Apply t_cap if specified
+    if t_cap is not None:
+      _PLOT_CAP_X = t_cap - _YEAR_SHIFT
+      _, xmax = ax.get_xlim()
+      ax.set_xlim(right=min(xmax, _PLOT_CAP_X))
+      
+      # Show year labels between 2025 and t_cap
+      ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
+    elif updated_conservative:
       # Apply additional customizations for the conservative case
       ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
       
@@ -2565,12 +2844,12 @@ if __name__ == "__main__":
   # Plot things
   # -------------------------------------------------------------------------
   # Plot things
-  model.plot('gwp', year_shift=3)
+  model.plot('gwp', year_shift=3, t_cap=getattr(model, 't_cap', None))
   # Label the main GWP curve for the legend
   if plt.gca().lines:
     plt.gca().lines[0].set_label('GWP')
   plt.legend()
-  _customise_axis(plt.gca())
+  _customise_axis(plt.gca(), t_cap=getattr(model, 't_cap', None))
 
   # Save the figure (do not display it)
   import os
@@ -2598,6 +2877,11 @@ if __name__ == "__main__":
     idx_end = model.time_to_index(full_auto_year + 1)  # one year after full automation
     idx_end = min(idx_end, model.t_idx)
 
+  # Apply t_cap if specified
+  if getattr(model, 't_cap', None) is not None:
+    idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+    idx_end = min(idx_end, idx_cap)
+
   x = model.timesteps[:idx_end]
   plt.plot(x, model.frac_tasks_automated_goods[:idx_end] * 100, label='Goods', color='blue')
   plt.plot(x, model.frac_tasks_automated_rnd[:idx_end] * 100, label='R&D', color='orange')
@@ -2613,7 +2897,7 @@ if __name__ == "__main__":
   ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
   plt.legend()
   plt.title('Automation percentage over time')
-  _customise_axis(ax)
+  _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
 
   plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
@@ -2622,8 +2906,11 @@ if __name__ == "__main__":
 
   # Largest training run plot (FLOP per year)
   plt.figure(figsize=(14,8), dpi=80)
-  # Cap the x-axis at the year 2035 (or end of simulation if sooner)
-  cap_year = 2100 if updated_conservative else 2035
+  # Cap the x-axis at t_cap if specified, otherwise use default logic
+  if getattr(model, 't_cap', None) is not None:
+    cap_year = model.t_cap
+  else:
+    cap_year = 2100 if updated_conservative else 2035
   idx_end_lr = min(model.time_to_index(cap_year), model.t_idx)
   x = model.timesteps[:idx_end_lr]
   plt.plot(x, model.biggest_training_run[:idx_end_lr], color='green', label='Largest training run')
@@ -2652,7 +2939,7 @@ if __name__ == "__main__":
   # Add vertical milestone lines (wake-up, 20 % & 100 % automation)
   model._plot_vlines()
   plt.legend()
-  _customise_axis(ax)
+  _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
   plt.savefig(os.path.join(plot_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
 
@@ -2660,11 +2947,16 @@ if __name__ == "__main__":
   # GWP yearly growth rate plot
   # ----------------------------
   delta_idx = int(1 / model.t_step)
-  cap_year_growth = 2100 if updated_conservative else 2035
+  if getattr(model, 't_cap', None) is not None:
+    cap_year_growth = model.t_cap
+  else:
+    cap_year_growth = 2100 if updated_conservative else 2035
   idx_end_growth = min(model.time_to_index(cap_year_growth), model.t_idx)
 
   x_growth = model.timesteps[delta_idx:idx_end_growth]
-  y_growth = np.log(model.gwp[delta_idx:idx_end_growth] / model.gwp[:idx_end_growth-delta_idx])
+  # Ensure both arrays have the same length for broadcasting
+  min_len = min(len(model.gwp[delta_idx:idx_end_growth]), len(model.gwp[:idx_end_growth-delta_idx]))
+  y_growth = np.log(model.gwp[delta_idx:delta_idx+min_len] / model.gwp[:min_len])
 
   plt.figure(figsize=(14, 8), dpi=80)
   plt.plot(x_growth, y_growth, color='black', label='GWP growth')
@@ -2677,7 +2969,7 @@ if __name__ == "__main__":
   plt.legend()
   plt.title('GWP yearly growth rate')
   plt.ylabel('ln growth per year')
-  _customise_axis(ax)
+  _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
   plt.savefig(os.path.join(plot_dir, 'gwp_growth.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
 
@@ -2687,7 +2979,9 @@ if __name__ == "__main__":
   idx_end_lr_growth = idx_end_lr  # same cap year selected above
   if idx_end_lr_growth - delta_idx > 0:
     x_lr_growth = model.timesteps[delta_idx:idx_end_lr_growth]
-    y_lr_growth = np.log(model.biggest_training_run[delta_idx:idx_end_lr_growth] / model.biggest_training_run[:idx_end_lr_growth-delta_idx])
+    # Ensure both arrays have the same length for broadcasting
+    min_len = min(len(model.biggest_training_run[delta_idx:idx_end_lr_growth]), len(model.biggest_training_run[:idx_end_lr_growth-delta_idx]))
+    y_lr_growth = np.log(model.biggest_training_run[delta_idx:delta_idx+min_len] / model.biggest_training_run[:min_len])
 
     plt.figure(figsize=(14, 8), dpi=80)
     plt.plot(x_lr_growth, y_lr_growth, color='green', label='Largest training run growth')
@@ -2699,11 +2993,11 @@ if __name__ == "__main__":
     plt.legend()
     plt.title('Largest training run yearly growth rate')
     plt.ylabel('ln growth per year')
-    _customise_axis(ax)
+    _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
     plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
 
   # ----------------------------
   # New overlay fraction plot
   # ----------------------------
-  model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'))
+  model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))

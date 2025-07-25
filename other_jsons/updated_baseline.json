@@ -78,5 +78,9 @@
   "frac_compute_training_growth_cooldown": -0.05,
   "cooldown_threshold": 0.6,
   "cooldown_window": 5,
-  "cooldown_enabled": true
+  "cooldown_enabled": true,
+  "kappa_compute": 0.1,
+  "kappa_hardware": 1,
+  "kappa_labour": 0.2,
+  "t_cap": 2026
 }
