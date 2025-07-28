@@ -22,6 +22,7 @@
     "hardware_performance_ceiling": 1e26,
     "software_ceiling": 1e12,
     "hardware_delay": 1,
+    "frac_gwp_compute_growth": 0.19,
     "frac_capital_hardware_rnd_ceiling": 0.03,
     "frac_labour_hardware_rnd_ceiling": 0.03,
     "frac_compute_hardware_rnd_ceiling": 0.2,
