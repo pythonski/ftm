@@ -2501,6 +2501,8 @@ class SimulateTakeOff():
       • frac_compute_training
     X-axis shows calendar years (shifted by +3 as in other plots) with tick
     marks every five years.
+    
+    Also creates individual plots for each fraction in the same folder.
     """
 
     series = {
@@ -2520,6 +2522,7 @@ class SimulateTakeOff():
     else:
       x = self.timesteps
 
+    # Create overlay plot
     plt.figure(figsize=(14,8), dpi=80)
     for label, arr in series.items():
       plt.plot(x, arr, label=label)
@@ -2539,7 +2542,193 @@ class SimulateTakeOff():
     if save_path is not None:
       plt.savefig(save_path, dpi=300, bbox_inches='tight')
       plt.close()
+      
+      # Create individual plots for each fraction
+      import os
+      folder_path = os.path.dirname(save_path)
+      
+      # Define colors for individual plots
+      colors = ['blue', 'green', 'red', 'orange', 'purple', 'brown']
+      
+      for i, (label, arr) in enumerate(series.items()):
+        plt.figure(figsize=(14,8), dpi=80)
+        plt.plot(x, arr, color=colors[i % len(colors)], linewidth=2)
+        
+        # Set y-axis from 0 to the maximum value of this specific fraction
+        max_val = np.max(arr)
+        plt.ylim(0, max_val * 1.05)  # Add 5% padding above the max for better visualization
+        plt.ylabel('Fraction of resource')
+        plt.title(f'{label} over time')
+        
+        # X-axis ticks every 5 years
+        ax = plt.gca()
+        ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+        
+        self._plot_vlines()
+        plt.tight_layout()
+        
+        # Create filename for individual plot
+        filename = label.replace('→', '_to_').replace(' ', '_').lower()
+        individual_save_path = os.path.join(folder_path, f'{filename}.png')
+        plt.savefig(individual_save_path, dpi=300, bbox_inches='tight')
+        plt.close()
+    
     return
+
+  def save_csv_data(self, save_dir, t_cap=None):
+    """Save CSV files with GWP, largest training run, and automation levels data.
+    
+    Creates three CSV files with data only for round years (integer years):
+    - gwp_data.csv: Year and GWP values
+    - largest_training_run_data.csv: Year and largest training run values  
+    - automation_levels_data.csv: Year, goods automation %, and R&D automation %
+    """
+    import os
+    
+    # Apply t_cap if specified
+    if t_cap is not None:
+      idx_cap = min(self.time_to_index(t_cap), self.t_idx)
+      years = self.timesteps[:idx_cap]
+      gwp_data = self.gwp[:idx_cap]
+      training_run_data = self.biggest_training_run[:idx_cap]
+      goods_automation = self.frac_tasks_automated_goods[:idx_cap] * 100
+      rnd_automation = self.frac_tasks_automated_rnd[:idx_cap] * 100
+    else:
+      years = self.timesteps
+      gwp_data = self.gwp
+      training_run_data = self.biggest_training_run
+      goods_automation = self.frac_tasks_automated_goods * 100
+      rnd_automation = self.frac_tasks_automated_rnd * 100
+    
+    # Filter for round years only (integer years)
+    round_year_mask = np.abs(years - np.round(years)) < 0.01  # within 0.01 years of integer
+    round_years = years[round_year_mask]
+    round_gwp = gwp_data[round_year_mask]
+    round_training = training_run_data[round_year_mask]
+    round_goods_automation = goods_automation[round_year_mask]
+    round_rnd_automation = rnd_automation[round_year_mask]
+    
+    # Shift years by +3
+    round_years_shifted = round_years + 3
+    
+    # Round automation percentages to integers
+    round_goods_automation = np.round(round_goods_automation).astype(int)
+    round_rnd_automation = np.round(round_rnd_automation).astype(int)
+    
+    # Format training run values to 3 significant digits in scientific notation
+    round_training_formatted = [f"{val:.2e}" for val in round_training]
+    
+    # Create DataFrames
+    gwp_df = pd.DataFrame({
+      'Year': round_years_shifted,
+      'GWP': round_gwp
+    })
+    
+    training_run_df = pd.DataFrame({
+      'Year': round_years_shifted,
+      'Largest_Training_Run': round_training_formatted
+    })
+    
+    automation_df = pd.DataFrame({
+      'Year': round_years_shifted,
+      'Goods_Automation_Percent': round_goods_automation,
+      'RND_Automation_Percent': round_rnd_automation
+    })
+    
+    # Save CSV files
+    gwp_df.to_csv(os.path.join(save_dir, 'gwp_data.csv'), index=False)
+    training_run_df.to_csv(os.path.join(save_dir, 'largest_training_run_data.csv'), index=False)
+    automation_df.to_csv(os.path.join(save_dir, 'automation_levels_data.csv'), index=False)
+    
+    print(f"CSV files saved to: {save_dir}")
+
+def save_overlay_csv_data(models, save_dir, t_cap=None):
+  """Save CSV files with overlay data for multiple scenarios.
+  
+  Creates three CSV files with data from all models (only round years):
+  - gwp_overlay_data.csv: Year and GWP values for each scenario
+  - largest_training_run_overlay_data.csv: Year and largest training run values for each scenario
+  - automation_levels_overlay_data.csv: Year and automation percentages for each scenario
+  """
+  import os
+  
+  # Prepare data for all models
+  all_data = {}
+  
+  for name, model in models:
+    # Apply t_cap if specified
+    if t_cap is not None:
+      idx_cap = min(model.time_to_index(t_cap), model.t_idx)
+      years = model.timesteps[:idx_cap]
+      gwp_data = model.gwp[:idx_cap]
+      training_run_data = model.biggest_training_run[:idx_cap]
+      goods_automation = model.frac_tasks_automated_goods[:idx_cap] * 100
+      rnd_automation = model.frac_tasks_automated_rnd[:idx_cap] * 100
+    else:
+      years = model.timesteps
+      gwp_data = model.gwp
+      training_run_data = model.biggest_training_run
+      goods_automation = model.frac_tasks_automated_goods * 100
+      rnd_automation = model.frac_tasks_automated_rnd * 100
+    
+    # Filter for round years only (integer years)
+    round_year_mask = np.abs(years - np.round(years)) < 0.01  # within 0.01 years of integer
+    round_years = years[round_year_mask]
+    round_gwp = gwp_data[round_year_mask]
+    round_training = training_run_data[round_year_mask]
+    round_goods_automation = goods_automation[round_year_mask]
+    round_rnd_automation = rnd_automation[round_year_mask]
+    
+    # Shift years by +3
+    round_years_shifted = round_years + 3
+    
+    # Round automation percentages to integers
+    round_goods_automation = np.round(round_goods_automation).astype(int)
+    round_rnd_automation = np.round(round_rnd_automation).astype(int)
+    
+    # Format training run values to 3 significant digits in scientific notation
+    round_training_formatted = [f"{val:.2e}" for val in round_training]
+    
+    # Store data with scenario name
+    scenario_name = name.replace(' ', '_').replace('-', '_').lower()
+    all_data[scenario_name] = {
+      'years': round_years_shifted,
+      'gwp': round_gwp,
+      'training_run': round_training_formatted,
+      'goods_automation': round_goods_automation,
+      'rnd_automation': round_rnd_automation
+    }
+  
+  # Create overlay DataFrames
+  # Find the maximum length to pad shorter series
+  max_length = max(len(data['years']) for data in all_data.values())
+  
+  # Prepare GWP overlay data
+  gwp_overlay_data = {'Year': all_data[list(all_data.keys())[0]]['years']}
+  for scenario_name, data in all_data.items():
+    gwp_overlay_data[f'GWP_{scenario_name}'] = data['gwp']
+  
+  # Prepare training run overlay data
+  training_run_overlay_data = {'Year': all_data[list(all_data.keys())[0]]['years']}
+  for scenario_name, data in all_data.items():
+    training_run_overlay_data[f'Largest_Training_Run_{scenario_name}'] = data['training_run']
+  
+  # Prepare automation overlay data
+  automation_overlay_data = {'Year': all_data[list(all_data.keys())[0]]['years']}
+  for scenario_name, data in all_data.items():
+    automation_overlay_data[f'Goods_Automation_{scenario_name}'] = data['goods_automation']
+    automation_overlay_data[f'RND_Automation_{scenario_name}'] = data['rnd_automation']
+  
+  # Create DataFrames and save
+  gwp_overlay_df = pd.DataFrame(gwp_overlay_data)
+  training_run_overlay_df = pd.DataFrame(training_run_overlay_data)
+  automation_overlay_df = pd.DataFrame(automation_overlay_data)
+  
+  gwp_overlay_df.to_csv(os.path.join(save_dir, 'gwp_overlay_data.csv'), index=False)
+  training_run_overlay_df.to_csv(os.path.join(save_dir, 'largest_training_run_overlay_data.csv'), index=False)
+  automation_overlay_df.to_csv(os.path.join(save_dir, 'automation_levels_overlay_data.csv'), index=False)
+  
+  print(f"Overlay CSV files saved to: {save_dir}")
 
 if __name__ == "__main__":
   # Handle CLI arguments
@@ -2650,6 +2839,9 @@ if __name__ == "__main__":
       _shift_x()
       plt.savefig(os.path.join(overlay_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
       plt.close('all')
+
+      # 4) Save CSV files with overlay data
+      save_overlay_csv_data(models, overlay_dir, t_cap)
 
       # Exit – skip legacy per-scenario plotting
       sys.exit(0)
@@ -2791,7 +2983,10 @@ if __name__ == "__main__":
     # 6) Fractions overlay plot
     model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
     
-    print(f"All plots saved to: {plot_dir}")
+    # 7) Save CSV files with data
+    model.save_csv_data(save_dir=plot_dir, t_cap=getattr(model, 't_cap', None))
+    
+    print(f"All plots and CSV files saved to: {plot_dir}")
     
     # Exit after saving plots for single JSON
     sys.exit(0)
