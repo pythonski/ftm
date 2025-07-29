@@ -1442,13 +1442,13 @@ class SimulateTakeOff():
     ], dtype=float)
 
     # ---------------- 2.1  ROI-based cooldown trigger (year-on-year) -------------------
-    cooldown_on = False  # default
+    cooldown_on = self.cooldown[idx_prev] if self.cooldown_enabled else False
 
     if self.cooldown_enabled:
       t_year = self.index_to_time(t_idx)
       
       # Check if we're at a year boundary (integer year)
-      is_year_boundary = abs(t_year - round(t_year)) < 0.01  # within 0.01 years of integer
+      is_year_boundary = abs(t_year - round(t_year)) < 1e-9  # Tightened tolerance
       
       if is_year_boundary:
         # Compute ROI at year boundary
@@ -1491,7 +1491,6 @@ class SimulateTakeOff():
         # Not at year boundary, copy previous values
         self.roi_ai_yearly[t_idx] = self.roi_ai_yearly[idx_prev]
         self.roi_below_years[t_idx] = self.roi_below_years[idx_prev]
-        cooldown_on = self.cooldown[idx_prev]  # maintain cooldown state
 
       # When active, down-scale AI payoffs and optionally boost goods
       if cooldown_on:
@@ -1579,9 +1578,9 @@ class SimulateTakeOff():
       ], dtype=float)
 
     # Apply the caps
-    #F_cap_new = _apply_caps(F_cap_new, cap_caps)
-    #F_lab_new = _apply_caps(F_lab_new, lab_caps)
-    #F_cmp_new = _apply_caps(F_cmp_new, cmp_caps)
+    F_cap_new = _apply_caps(F_cap_new, cap_caps)
+    F_lab_new = _apply_caps(F_lab_new, lab_caps)
+    F_cmp_new = _apply_caps(F_cmp_new, cmp_caps)
 
     # ---------------- 4. Store results ---------------------------------
     # Capital
@@ -2728,7 +2727,7 @@ class SimulateTakeOff():
     print("Applying shock: ", name_lc)
 
     # ---------------------------------------------------------------
-    # Algorithmic breakthrough – reduce training FLOP requirements
+    # Algorithmic breakthrough – reduce training FLOP requirements and double software returns
     # ---------------------------------------------------------------
     if 'algorithmic' in name_lc:
       ooms = float(shock.get('ooms'))  # orders of magnitude reduction
@@ -2744,6 +2743,13 @@ class SimulateTakeOff():
       # 2. Apply breakthrough: rescale headline requirement & rebuild curves
       # -------------------------------------------------------------
       self.full_automation_requirements_training *= factor
+      
+      # -------------------------------------------------------------
+      # 3. Apply software returns multiplier after the shock
+      # -------------------------------------------------------------
+      software_multiplier = shock.get('software_multiplier', 1.0)  # default to no change if not specified
+      self.software_returns *= software_multiplier
+      
       self.process_automation_costs()  # regenerates *all* derived arrays
 
       # -------------------------------------------------------------
@@ -2806,7 +2812,7 @@ class SimulateTakeOff():
         print(f"[Shock-plot] Warning: failed to save automation-threshold plot: {e}")
 
       print(f"[Shock] Algorithmic breakthrough applied in year {shock.get('year')}: "
-            f"training requirements ÷10^{ooms}. Threshold plots saved to '{plot_dir}'.")
+            f"training requirements ÷10^{ooms}, software returns ×{software_multiplier}. Threshold plots saved to '{plot_dir}'.")
 
     # ---------------------------------------------------------------
     # Placeholder for other shocks – extend as needed

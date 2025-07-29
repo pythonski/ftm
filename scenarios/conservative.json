@@ -63,6 +63,7 @@
       "name": "Algorithmic breakthrough",
       "year": 2028,
       "ooms": 4,
+      "software_multiplier": 1.0,
       "enabled": true
     }
   ]
