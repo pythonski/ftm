@@ -56,13 +56,13 @@
   "runtime_training_tradeoff_enabled": true,  
   "cooldown_threshold": 0.9,
   "cooldown_window": 5,
-  "cooldown_enabled": true,
+  "cooldown_enabled": false,
   "t_cap": 2070,
   "shocks": [
     {
       "name": "Algorithmic breakthrough",
-      "year": 2030,
-      "ooms": 10,
+      "year": 2028,
+      "ooms": 4,
       "enabled": true
     }
   ]

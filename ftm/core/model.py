@@ -2664,6 +2664,157 @@ class SimulateTakeOff():
     
     print(f"CSV files saved to: {save_dir}")
 
+  
+  def _load_shocks(self, shocks):
+    """Normalise the *shocks* argument to a list of dictionaries.
+
+    Accepts:
+      • None → return empty list
+      • str  → treated as path to a CSV file with columns *name*, *year*, ...
+      • list[dict] → returned as-is
+    """
+
+    if shocks is None:
+      return []
+
+    if isinstance(shocks, str):
+      if os.path.isfile(shocks):
+        df = pd.read_csv(shocks)
+        return df.to_dict(orient='records')
+      else:
+        raise ValueError(f"Shocks file '{shocks}' not found")
+
+    if isinstance(shocks, list):
+      return shocks
+
+    raise TypeError("'shocks' must be None, a CSV path or a list of dictionaries")
+
+
+  def apply_shocks(self, t_idx):
+    """Apply shocks whose scheduled year has been reached.
+
+    Each shock dictionary must contain at least *name*, *year*, and *enabled* keys.
+    Only shocks with *enabled*=True are applied. An internal set ensures each
+    shock is executed only once.
+    """
+    if not self.shocks:
+      return  # fast-exit when no shocks registered
+
+    if not hasattr(self, '_shocks_applied'):
+      self._shocks_applied = set()
+
+    t_year = self.index_to_time(t_idx)
+
+    for shock in self.shocks:
+      name = str(shock.get('name', '')).strip()
+      year = shock.get('year')
+      enabled = shock.get('enabled', False)  # default to False if not specified
+
+      if not enabled:
+        continue  # skip disabled shocks
+
+      if name in self._shocks_applied:
+        continue  # already triggered
+
+      if year is not None and t_year >= year:
+        self._apply_shock(shock)
+        self._shocks_applied.add(name)
+
+
+  def _apply_shock(self, shock):
+    """Dispatch shock implementation based on its *name* field."""
+
+    name_lc = str(shock.get('name', '')).lower()
+    print("Applying shock: ", name_lc)
+
+    # ---------------------------------------------------------------
+    # Algorithmic breakthrough – reduce training FLOP requirements
+    # ---------------------------------------------------------------
+    if 'algorithmic' in name_lc:
+      ooms = float(shock.get('ooms'))  # orders of magnitude reduction
+      factor = 10 ** (-ooms)
+
+      # -------------------------------------------------------------
+      # 1. Snapshot the pre-shock automation curves (training FLOPs per task)
+      # -------------------------------------------------------------
+      old_training_goods = self.automation_training_flops_goods.copy()
+      old_training_rnd   = self.automation_training_flops_rnd.copy()
+
+      # -------------------------------------------------------------
+      # 2. Apply breakthrough: rescale headline requirement & rebuild curves
+      # -------------------------------------------------------------
+      self.full_automation_requirements_training *= factor
+      self.process_automation_costs()  # regenerates *all* derived arrays
+
+      # -------------------------------------------------------------
+      # 3. Save comparison plots (before vs after) to the standard plot folder
+      # -------------------------------------------------------------
+      try:
+        import matplotlib.pyplot as plt
+        from ftm.core.utils import get_option  # local import to avoid cycles
+        import os, numpy as np
+
+        plot_dir = get_option('plot_dir', os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'plots')))
+        os.makedirs(plot_dir, exist_ok=True)
+
+        def _plot_curve(old, new, fname, title):
+          idx = np.arange(len(old))
+          plt.figure(figsize=(10, 6))
+          plt.plot(idx, old, label='Before shock')
+          plt.plot(idx, new, label='After shock')
+          plt.yscale('log')
+          plt.xlabel('Task index')
+          plt.ylabel('Training FLOPs')
+          plt.title(title)
+          plt.legend()
+          plt.tight_layout()
+          plt.savefig(os.path.join(plot_dir, fname), dpi=300, bbox_inches='tight')
+          plt.close()
+
+        # Determine destination directory identical to the one used for the
+        # usual plots (folder named after *title* when provided).
+        import re
+        title_attr = getattr(self, 'title', None)
+        if title_attr:
+          safe_title = re.sub(r'[\W]+', '_', title_attr)
+        else:
+          safe_title = 'plots'
+        plot_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', safe_title))
+        os.makedirs(plot_dir, exist_ok=True)
+
+        idx = np.arange(len(old_training_goods))
+
+        # --- BEFORE plot (goods) ---
+        plt.figure(figsize=(10, 6))
+        plt.plot(idx, old_training_goods, color='blue')
+        plt.yscale('log'); plt.xlabel('Task index'); plt.ylabel('Training FLOPs')
+        plt.title('Automation training FLOPs – GOODS (before shock)')
+        plt.tight_layout()
+        plt.savefig(os.path.join(plot_dir, 'automation_thresholds_before.png'), dpi=300, bbox_inches='tight')
+        plt.close()
+
+        # --- AFTER plot (goods) ---
+        plt.figure(figsize=(10, 6))
+        plt.plot(idx, self.automation_training_flops_goods, color='green')
+        plt.yscale('log'); plt.xlabel('Task index'); plt.ylabel('Training FLOPs')
+        plt.title('Automation training FLOPs – GOODS (after shock)')
+        plt.tight_layout()
+        plt.savefig(os.path.join(plot_dir, 'automation_thresholds_after.png'), dpi=300, bbox_inches='tight')
+        plt.close()
+      except Exception as e:
+        # Non-fatal: plotting failure shouldn\'t crash the simulation
+        print(f"[Shock-plot] Warning: failed to save automation-threshold plot: {e}")
+
+      print(f"[Shock] Algorithmic breakthrough applied in year {shock.get('year')}: "
+            f"training requirements ÷10^{ooms}. Threshold plots saved to '{plot_dir}'.")
+
+    # ---------------------------------------------------------------
+    # Placeholder for other shocks – extend as needed
+    # ---------------------------------------------------------------
+    else:
+      print(f"[Shock] Unrecognised shock '{shock.get('name')}', no action taken.")
+
+
 def save_overlay_csv_data(models, save_dir, t_cap=None):
   """Save CSV files with overlay data for multiple scenarios.
   
@@ -2759,9 +2910,6 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
 # are specified and are overridden by the complete implementations that
 # appear later in the file.
 # ------------------------------------------------------------------
-SimulateTakeOff._load_shocks = lambda self, shocks: [] if shocks is None else shocks
-SimulateTakeOff.apply_shocks = lambda self, t_idx: None
-SimulateTakeOff._apply_shock = lambda self, shock: None
 
 if __name__ == "__main__":
   # Handle CLI arguments
@@ -3235,87 +3383,4 @@ if __name__ == "__main__":
   # ----------------------------
   model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
 
-  ###########################################################################
-  # SHOCKS MODULE
-
-  def _load_shocks(self, shocks):
-    """Normalise the *shocks* argument to a list of dictionaries.
-
-    Accepts:
-      • None → return empty list
-      • str  → treated as path to a CSV file with columns *name*, *year*, ...
-      • list[dict] → returned as-is
-    """
-
-    if shocks is None:
-      return []
-
-    if isinstance(shocks, str):
-      if os.path.isfile(shocks):
-        df = pd.read_csv(shocks)
-        return df.to_dict(orient='records')
-      else:
-        raise ValueError(f"Shocks file '{shocks}' not found")
-
-    if isinstance(shocks, list):
-      return shocks
-
-    raise TypeError("'shocks' must be None, a CSV path or a list of dictionaries")
-
-
-  def apply_shocks(self, t_idx):
-    """Apply shocks whose scheduled year has been reached.
-
-    Each shock dictionary must contain at least *name*, *year*, and *enabled* keys.
-    Only shocks with *enabled*=True are applied. An internal set ensures each
-    shock is executed only once.
-    """
-
-    if not self.shocks:
-      return  # fast-exit when no shocks registered
-
-    if not hasattr(self, '_shocks_applied'):
-      self._shocks_applied = set()
-
-    t_year = self.index_to_time(t_idx)
-
-    for shock in self.shocks:
-      name = str(shock.get('name', '')).strip()
-      year = shock.get('year')
-      enabled = shock.get('enabled', False)  # default to False if not specified
-
-      if not enabled:
-        continue  # skip disabled shocks
-
-      if name in self._shocks_applied:
-        continue  # already triggered
-
-      if year is not None and t_year >= year:
-        self._apply_shock(shock)
-        self._shocks_applied.add(name)
-
-
-  def _apply_shock(self, shock):
-    """Dispatch shock implementation based on its *name* field."""
-
-    name_lc = str(shock.get('name', '')).lower()
-
-    # ---------------------------------------------------------------
-    # Algorithmic breakthrough – reduce training FLOP requirements
-    # ---------------------------------------------------------------
-    if 'algorithmic' in name_lc:
-      ooms = float(shock.get('ooms', 1))  # orders of magnitude reduction
-      factor = 10 ** (-ooms)
-
-      # Scale training requirements for goods & R&D tasks
-      self.full_automation_requirements_training *= factor
-      self.process_automation_costs()
-
-      print(f"[Shock] Algorithmic breakthrough applied in year {shock.get('year')}: "
-            f"training requirements ÷10^{ooms}")
-
-    # ---------------------------------------------------------------
-    # Placeholder for other shocks – extend as needed
-    # ---------------------------------------------------------------
-    else:
-      print(f"[Shock] Unrecognised shock '{shock.get('name')}', no action taken.")
+ 
