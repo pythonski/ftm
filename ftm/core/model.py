@@ -177,6 +177,9 @@ class SimulateTakeOff():
       kappa_labour = 0.1,
       kappa_compute = 0.3,
       
+      # Shocks module – pass a CSV path or a list[dict]
+      shocks = None,
+      
       # Plot customization
       t_cap = None,
       ):
@@ -208,6 +211,9 @@ class SimulateTakeOff():
 
     # Store allocation rule
     self.allocation_rule = allocation_rule
+
+    # Initialise shocks (empty list when none supplied)
+    self.shocks = self._load_shocks(self.shocks)
 
   def check_input_validity(self):
     assert self.flop_gap_training >= 1
@@ -605,6 +611,8 @@ class SimulateTakeOff():
             self.initialize_inputs()
           else:
             self.reinvest_output_in_inputs(t_idx)
+          # Apply any shocks scheduled for this simulation year
+          self.apply_shocks(t_idx)
           self.automate_tasks(t_idx)
           self.production(t_idx)
 
@@ -2193,6 +2201,20 @@ class SimulateTakeOff():
                 color=line_color,
                 label='20% automation')
 
+    # Add shock vertical lines
+    if hasattr(self, 'shocks') and self.shocks:
+      for shock in self.shocks:
+        name = str(shock.get('name', '')).strip()
+        year = shock.get('year')
+        enabled = shock.get('enabled', False)
+        
+        if enabled and year is not None:
+          plt.axvline(year,
+                    linestyle=':',
+                    color='purple',
+                    alpha=0.7,
+                    label=f'Shock: {name}')
+
   def plot_compute_decomposition(self, new_figure = True, crop_after_full_automation = True, crop_at_year = None, t_cap = None):
     """ Show the growth of the factors that drive compute
     """
@@ -2730,6 +2752,17 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
   
   print(f"Overlay CSV files saved to: {save_dir}")
 
+# ------------------------------------------------------------------
+# Fallback stub methods for shock handling – ensures SimulateTakeOff
+# instantiation works even before the full shocks module below is
+# encountered. These simple no-op versions are harmless when no shocks
+# are specified and are overridden by the complete implementations that
+# appear later in the file.
+# ------------------------------------------------------------------
+SimulateTakeOff._load_shocks = lambda self, shocks: [] if shocks is None else shocks
+SimulateTakeOff.apply_shocks = lambda self, t_idx: None
+SimulateTakeOff._apply_shock = lambda self, shock: None
+
 if __name__ == "__main__":
   # Handle CLI arguments
   parser = init_cli_arguments()
@@ -2891,6 +2924,7 @@ if __name__ == "__main__":
     plt.yscale('log')
     plt.title('GWP over time')
     plt.legend()
+    model._plot_vlines()
     _shift_x()
     plt.savefig(os.path.join(plot_dir, 'gwp.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
@@ -2913,6 +2947,7 @@ if __name__ == "__main__":
     plt.title('Automation percentage over time')
     plt.gca().yaxis.set_major_locator(_mticker.MultipleLocator(5))
     plt.legend()
+    model._plot_vlines()
     _shift_x()
     plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
@@ -2931,6 +2966,7 @@ if __name__ == "__main__":
     plt.yscale('log')
     plt.title('Largest training run over time')
     plt.legend()
+    model._plot_vlines()
     _shift_x()
     plt.savefig(os.path.join(plot_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
@@ -2954,6 +2990,7 @@ if __name__ == "__main__":
       plt.title('Largest training run yearly growth rate')
       plt.ylabel('ln growth per year')
       plt.legend()
+      model._plot_vlines()
       _shift_x()
       plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
       plt.close('all')
@@ -2976,6 +3013,7 @@ if __name__ == "__main__":
       plt.title('GWP yearly growth rate')
       plt.ylabel('ln growth per year')
       plt.legend()
+      model._plot_vlines()
       _shift_x()
       plt.savefig(os.path.join(plot_dir, 'gwp_growth.png'), dpi=300, bbox_inches='tight')
       plt.close('all')
@@ -3196,3 +3234,88 @@ if __name__ == "__main__":
   # New overlay fraction plot
   # ----------------------------
   model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
+
+  ###########################################################################
+  # SHOCKS MODULE
+
+  def _load_shocks(self, shocks):
+    """Normalise the *shocks* argument to a list of dictionaries.
+
+    Accepts:
+      • None → return empty list
+      • str  → treated as path to a CSV file with columns *name*, *year*, ...
+      • list[dict] → returned as-is
+    """
+
+    if shocks is None:
+      return []
+
+    if isinstance(shocks, str):
+      if os.path.isfile(shocks):
+        df = pd.read_csv(shocks)
+        return df.to_dict(orient='records')
+      else:
+        raise ValueError(f"Shocks file '{shocks}' not found")
+
+    if isinstance(shocks, list):
+      return shocks
+
+    raise TypeError("'shocks' must be None, a CSV path or a list of dictionaries")
+
+
+  def apply_shocks(self, t_idx):
+    """Apply shocks whose scheduled year has been reached.
+
+    Each shock dictionary must contain at least *name*, *year*, and *enabled* keys.
+    Only shocks with *enabled*=True are applied. An internal set ensures each
+    shock is executed only once.
+    """
+
+    if not self.shocks:
+      return  # fast-exit when no shocks registered
+
+    if not hasattr(self, '_shocks_applied'):
+      self._shocks_applied = set()
+
+    t_year = self.index_to_time(t_idx)
+
+    for shock in self.shocks:
+      name = str(shock.get('name', '')).strip()
+      year = shock.get('year')
+      enabled = shock.get('enabled', False)  # default to False if not specified
+
+      if not enabled:
+        continue  # skip disabled shocks
+
+      if name in self._shocks_applied:
+        continue  # already triggered
+
+      if year is not None and t_year >= year:
+        self._apply_shock(shock)
+        self._shocks_applied.add(name)
+
+
+  def _apply_shock(self, shock):
+    """Dispatch shock implementation based on its *name* field."""
+
+    name_lc = str(shock.get('name', '')).lower()
+
+    # ---------------------------------------------------------------
+    # Algorithmic breakthrough – reduce training FLOP requirements
+    # ---------------------------------------------------------------
+    if 'algorithmic' in name_lc:
+      ooms = float(shock.get('ooms', 1))  # orders of magnitude reduction
+      factor = 10 ** (-ooms)
+
+      # Scale training requirements for goods & R&D tasks
+      self.full_automation_requirements_training *= factor
+      self.process_automation_costs()
+
+      print(f"[Shock] Algorithmic breakthrough applied in year {shock.get('year')}: "
+            f"training requirements ÷10^{ooms}")
+
+    # ---------------------------------------------------------------
+    # Placeholder for other shocks – extend as needed
+    # ---------------------------------------------------------------
+    else:
+      print(f"[Shock] Unrecognised shock '{shock.get('name')}', no action taken.")

@@ -57,5 +57,13 @@
   "cooldown_threshold": 0.9,
   "cooldown_window": 5,
   "cooldown_enabled": true,
-  "t_cap": 2070
+  "t_cap": 2070,
+  "shocks": [
+    {
+      "name": "Algorithmic breakthrough",
+      "year": 2030,
+      "ooms": 10,
+      "enabled": true
+    }
+  ]
 }
