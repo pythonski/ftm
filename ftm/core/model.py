@@ -9,6 +9,12 @@ import sys
 
 from . import utils
 from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
+from .unemployment import (
+  VacancyMatchingParams,
+  VacancyMatchingLabourMarket,
+  compute_freed_labour_by_sector,
+  second_pass_reallocate,
+)
 
 # TODO Temporary really hacky way to handle the state (as a middle step in the transition to the final code)
 class StateDef:
@@ -182,6 +188,10 @@ class SimulateTakeOff():
       
       # Plot customization
       t_cap = None,
+      
+      # --- NEW: unemployment parameters ---
+      unemployment_enabled=False,
+      unemployment_params: dict = None,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -214,6 +224,19 @@ class SimulateTakeOff():
 
     # Initialise shocks (empty list when none supplied)
     self.shocks = self._load_shocks(self.shocks)
+
+    # --- NEW ---
+    # Initialise the labour market model (if enabled)
+    self.unemployment_enabled = unemployment_enabled
+    if self.unemployment_enabled:
+      if unemployment_params is None:
+        unemployment_params = {}
+      vm_params = VacancyMatchingParams(**unemployment_params)
+      self.labour_market = VacancyMatchingLabourMarket(vm_params, self.t_step)
+    else:
+      self.labour_market = None
+
+    print(f"Unemployment enabled in __init__: {self.unemployment_enabled}")
 
   def check_input_validity(self):
     assert self.flop_gap_training >= 1
@@ -477,6 +500,10 @@ class SimulateTakeOff():
     self.state_def.tfp_rnd = self.state_var()
     self.state_def.money_spent_training = self.state_var()
 
+    # --- Unemployment state ---
+    self.state_def.U = self.state_var()
+    self.state_def.V = self.state_var()
+
   def create_simulation_state_automation(self):
     self.state_def.biggest_training_run = self.state_var()
     self.state_def.automatable_tasks_goods_no_tradeoff = self.state_var(dtype=int)
@@ -594,6 +621,7 @@ class SimulateTakeOff():
   ########################################################################
 
   def run_simulation(self):
+    print("Starting simulation...")
     # Treat NumPy's floating-point warnings as exceptions
     with np.errstate(invalid = 'raise'):
       self.reset_state()
@@ -615,6 +643,42 @@ class SimulateTakeOff():
           self.apply_shocks(t_idx)
           self.automate_tasks(t_idx)
           self.production(t_idx)
+
+          # --- UNEMPLOYMENT SHOCK (optional second-pass) --------------------
+          if self.unemployment_enabled and t_idx > 0:
+            # 1. Tally freed labour from the first pass
+            prev_labour_state = {
+              'G': self.labour_task_input_goods[t_idx-1],
+              'H': self.labour_task_input_hardware_rnd[t_idx-1],
+              'S': self.labour_task_input_software_rnd[t_idx-1],
+              'T': np.zeros_like(self.labour_task_input_goods[t_idx-1]), # No labour in training
+            }
+            curr_labour_state = {
+              'G': self.labour_task_input_goods[t_idx],
+              'H': self.labour_task_input_hardware_rnd[t_idx],
+              'S': self.labour_task_input_software_rnd[t_idx],
+              'T': np.zeros_like(self.labour_task_input_goods[t_idx]), # No labour in training
+            }
+
+            _, freed_total = compute_freed_labour_by_sector(prev_labour_state, curr_labour_state)
+
+            # 2. Compute change in automation %
+            delta_auto = self.frac_automatable_tasks[t_idx] - self.frac_automatable_tasks[t_idx-1]
+
+            # 3. Advance the labour market state
+            lm_stats = self.labour_market.step(freed_total, delta_auto, self.gwp[t_idx])
+
+            # 4. Store market state variables
+            self.U[t_idx] = lm_stats['U']
+            self.V[t_idx] = lm_stats['V']
+
+            # 5. Re-run production with reduced labour supply (second pass)
+            second_pass_reallocate(self, self.labour_market, t_idx)
+
+          elif self.unemployment_enabled:
+            # On the first step, just initialise the state
+            self.U[t_idx] = 0
+            self.V[t_idx] = 0
 
           t_idx += 1
 
@@ -779,7 +843,7 @@ class SimulateTakeOff():
       1 - self.frac_compute_hardware_rnd[0] - self.frac_compute_software_rnd[0] \
         - self.frac_compute_training[0]
 
-    # Initialise cool-down state
+    # Initialize cool-down state
     self.cooldown[0] = False
     
     # Initialize ROI tracking
@@ -2597,12 +2661,13 @@ class SimulateTakeOff():
     return
 
   def save_csv_data(self, save_dir, t_cap=None):
-    """Save CSV files with GWP, largest training run, and automation levels data.
+    """Save CSV files with GWP, largest training run, automation levels, and unemployment data.
     
-    Creates three CSV files with data only for round years (integer years):
+    Creates CSV files with data only for round years (integer years):
     - gwp_data.csv: Year and GWP values
     - largest_training_run_data.csv: Year and largest training run values  
     - automation_levels_data.csv: Year, goods automation %, and R&D automation %
+    - unemployment_data.csv: Year and unemployment rate % (if unemployment enabled)
     """
     import os
     
@@ -2614,12 +2679,16 @@ class SimulateTakeOff():
       training_run_data = self.biggest_training_run[:idx_cap]
       goods_automation = self.frac_tasks_automated_goods[:idx_cap] * 100
       rnd_automation = self.frac_tasks_automated_rnd[:idx_cap] * 100
+      if self.unemployment_enabled:
+        unemployment_rate = self.U[:idx_cap] / (self.labour[:idx_cap] + self.U[:idx_cap]) * 100
     else:
       years = self.timesteps
       gwp_data = self.gwp
       training_run_data = self.biggest_training_run
       goods_automation = self.frac_tasks_automated_goods * 100
       rnd_automation = self.frac_tasks_automated_rnd * 100
+      if self.unemployment_enabled:
+        unemployment_rate = self.U / (self.labour + self.U) * 100
     
     # Filter for round years only (integer years)
     round_year_mask = np.abs(years - np.round(years)) < 0.01  # within 0.01 years of integer
@@ -2628,6 +2697,8 @@ class SimulateTakeOff():
     round_training = training_run_data[round_year_mask]
     round_goods_automation = goods_automation[round_year_mask]
     round_rnd_automation = rnd_automation[round_year_mask]
+    if self.unemployment_enabled:
+      round_unemployment_rate = unemployment_rate[round_year_mask]
     
     # Shift years by +3
     round_years_shifted = round_years + 3
@@ -2635,6 +2706,8 @@ class SimulateTakeOff():
     # Round automation percentages to integers
     round_goods_automation = np.round(round_goods_automation).astype(int)
     round_rnd_automation = np.round(round_rnd_automation).astype(int)
+    if self.unemployment_enabled:
+      round_unemployment_rate = np.round(round_unemployment_rate, 1)  # Round to 1 decimal place
     
     # Format training run values to 3 significant digits in scientific notation
     round_training_formatted = [f"{val:.2e}" for val in round_training]
@@ -2660,6 +2733,14 @@ class SimulateTakeOff():
     gwp_df.to_csv(os.path.join(save_dir, 'gwp_data.csv'), index=False)
     training_run_df.to_csv(os.path.join(save_dir, 'largest_training_run_data.csv'), index=False)
     automation_df.to_csv(os.path.join(save_dir, 'automation_levels_data.csv'), index=False)
+    
+    # Save unemployment data if enabled
+    if self.unemployment_enabled:
+      unemployment_df = pd.DataFrame({
+        'Year': round_years_shifted,
+        'Unemployment_Rate_Percent': round_unemployment_rate
+      })
+      unemployment_df.to_csv(os.path.join(save_dir, 'unemployment_data.csv'), index=False)
     
     print(f"CSV files saved to: {save_dir}")
 
@@ -2820,19 +2901,58 @@ class SimulateTakeOff():
     else:
       print(f"[Shock] Unrecognised shock '{shock.get('name')}', no action taken.")
 
+  def plot_unemployment_rate(self, save_path=None, t_cap=None):
+    """Plot the unemployment rate over time."""
+    print("Attempting to plot unemployment rate...")
+    print(f"Unemployment enabled: {self.unemployment_enabled}")
 
+    if not self.unemployment_enabled:
+      print("Unemployment is disabled, skipping plot.")
+      return
+
+    plt.figure(figsize=(14, 8), dpi=80)
+    
+    # Apply t_cap if specified
+    if t_cap is not None:
+      idx_cap = min(self.time_to_index(t_cap), self.t_idx)
+      x = self.timesteps[:idx_cap]
+      u_rate = self.U[:idx_cap] / (self.labour[:idx_cap] + self.U[:idx_cap]) * 100
+    else:
+      x = self.timesteps
+      u_rate = self.U / (self.labour + self.U) * 100
+
+    plt.plot(x, u_rate, label='Unemployment Rate (%)', linestyle="", marker="o")
+    plt.ylim(0, 100)
+    plt.ylabel('Unemployment Rate (%)')
+    plt.title('Unemployment Rate over time')
+
+    # X-axis ticks every 5 years
+    ax = plt.gca()
+    ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+
+    self._plot_vlines()
+    plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+    plt.tight_layout()
+
+    if save_path is not None:
+      plt.savefig(save_path, dpi=300, bbox_inches='tight')
+      plt.close()
+
+  
 def save_overlay_csv_data(models, save_dir, t_cap=None):
   """Save CSV files with overlay data for multiple scenarios.
   
-  Creates three CSV files with data from all models (only round years):
+  Creates CSV files with data from all models (only round years):
   - gwp_overlay_data.csv: Year and GWP values for each scenario
   - largest_training_run_overlay_data.csv: Year and largest training run values for each scenario
   - automation_levels_overlay_data.csv: Year and automation percentages for each scenario
+  - unemployment_overlay_data.csv: Year and unemployment rates for each scenario (if any have unemployment enabled)
   """
   import os
   
   # Prepare data for all models
   all_data = {}
+  has_unemployment_models = False
   
   for name, model in models:
     # Apply t_cap if specified
@@ -2843,12 +2963,18 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
       training_run_data = model.biggest_training_run[:idx_cap]
       goods_automation = model.frac_tasks_automated_goods[:idx_cap] * 100
       rnd_automation = model.frac_tasks_automated_rnd[:idx_cap] * 100
+      if model.unemployment_enabled:
+        unemployment_rate = model.U[:idx_cap] / (model.labour[:idx_cap] + model.U[:idx_cap]) * 100
+        has_unemployment_models = True
     else:
       years = model.timesteps
       gwp_data = model.gwp
       training_run_data = model.biggest_training_run
       goods_automation = model.frac_tasks_automated_goods * 100
       rnd_automation = model.frac_tasks_automated_rnd * 100
+      if model.unemployment_enabled:
+        unemployment_rate = model.U / (model.labour + model.U) * 100
+        has_unemployment_models = True
     
     # Filter for round years only (integer years)
     round_year_mask = np.abs(years - np.round(years)) < 0.01  # within 0.01 years of integer
@@ -2857,6 +2983,8 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
     round_training = training_run_data[round_year_mask]
     round_goods_automation = goods_automation[round_year_mask]
     round_rnd_automation = rnd_automation[round_year_mask]
+    if model.unemployment_enabled:
+      round_unemployment_rate = unemployment_rate[round_year_mask]
     
     # Shift years by +3
     round_years_shifted = round_years + 3
@@ -2864,19 +2992,25 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
     # Round automation percentages to integers
     round_goods_automation = np.round(round_goods_automation).astype(int)
     round_rnd_automation = np.round(round_rnd_automation).astype(int)
+    if model.unemployment_enabled:
+      round_unemployment_rate = np.round(round_unemployment_rate, 1)  # Round to 1 decimal place
     
     # Format training run values to 3 significant digits in scientific notation
     round_training_formatted = [f"{val:.2e}" for val in round_training]
     
     # Store data with scenario name
     scenario_name = name.replace(' ', '_').replace('-', '_').lower()
-    all_data[scenario_name] = {
+    scenario_data = {
       'years': round_years_shifted,
       'gwp': round_gwp,
       'training_run': round_training_formatted,
       'goods_automation': round_goods_automation,
       'rnd_automation': round_rnd_automation
     }
+    if model.unemployment_enabled:
+      scenario_data['unemployment_rate'] = round_unemployment_rate
+    
+    all_data[scenario_name] = scenario_data
   
   # Create overlay DataFrames
   # Find the maximum length to pad shorter series
@@ -2906,6 +3040,19 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
   gwp_overlay_df.to_csv(os.path.join(save_dir, 'gwp_overlay_data.csv'), index=False)
   training_run_overlay_df.to_csv(os.path.join(save_dir, 'largest_training_run_overlay_data.csv'), index=False)
   automation_overlay_df.to_csv(os.path.join(save_dir, 'automation_levels_overlay_data.csv'), index=False)
+  
+  # Prepare and save unemployment overlay data if any models have unemployment enabled
+  if has_unemployment_models:
+    unemployment_overlay_data = {'Year': all_data[list(all_data.keys())[0]]['years']}
+    for scenario_name, data in all_data.items():
+      if 'unemployment_rate' in data:
+        unemployment_overlay_data[f'Unemployment_Rate_{scenario_name}'] = data['unemployment_rate']
+      else:
+        # Fill with zeros for scenarios without unemployment
+        unemployment_overlay_data[f'Unemployment_Rate_{scenario_name}'] = [0.0] * len(data['years'])
+    
+    unemployment_overlay_df = pd.DataFrame(unemployment_overlay_data)
+    unemployment_overlay_df.to_csv(os.path.join(save_dir, 'unemployment_overlay_data.csv'), index=False)
   
   print(f"Overlay CSV files saved to: {save_dir}")
 
@@ -3027,7 +3174,29 @@ if __name__ == "__main__":
       plt.savefig(os.path.join(overlay_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
       plt.close('all')
 
-      # 4) Save CSV files with overlay data
+      # 4) Unemployment rate overlay (if any model has unemployment enabled)
+      unemployment_models = [(name, m) for name, m in models if m.unemployment_enabled]
+      if unemployment_models:
+        plt.figure(figsize=(14, 8), dpi=80)
+        for idx, (name, m) in enumerate(unemployment_models):
+          if t_cap is not None:
+            idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+            x = m.timesteps[:idx_cap]
+            u_rate = m.U[:idx_cap] / (m.labour[:idx_cap] + m.U[:idx_cap]) * 100
+          else:
+            x = m.timesteps
+            u_rate = m.U / (m.labour + m.U) * 100
+          plt.plot(x, u_rate, label=name, color=colors[idx % len(colors)])
+        plt.ylim(0, 100)
+        plt.ylabel('Unemployment Rate (%)')
+        plt.title('Unemployment Rate over time – overlay')
+        plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+        plt.tight_layout()
+        _shift_x()
+        plt.savefig(os.path.join(overlay_dir, 'unemployment_rate.png'), dpi=300, bbox_inches='tight')
+        plt.close('all')
+
+      # 5) Save CSV files with overlay data
       save_overlay_csv_data(models, overlay_dir, t_cap)
 
       # Exit – skip legacy per-scenario plotting
@@ -3172,10 +3341,14 @@ if __name__ == "__main__":
       plt.savefig(os.path.join(plot_dir, 'gwp_growth.png'), dpi=300, bbox_inches='tight')
       plt.close('all')
     
-    # 6) Fractions overlay plot
+    # 6) Unemployment plot (if enabled)
+    if model.unemployment_enabled:
+      model.plot_unemployment_rate(save_path=os.path.join(plot_dir, 'unemployment_rate.png'), t_cap=getattr(model, 't_cap', None))
+    
+    # 7) Fractions overlay plot
     model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
     
-    # 7) Save CSV files with data
+    # 8) Save CSV files with data
     model.save_csv_data(save_dir=plot_dir, t_cap=getattr(model, 't_cap', None))
     
     print(f"All plots and CSV files saved to: {plot_dir}")
@@ -3289,6 +3462,10 @@ if __name__ == "__main__":
   plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
 
+  # Unemployment plot (if enabled)
+  if model.unemployment_enabled:
+    model.plot_unemployment_rate(save_path=os.path.join(plot_dir, 'unemployment_rate.png'), t_cap=getattr(model, 't_cap', None))
+
   # No additional plots are generated or shown
 
   # Largest training run plot (FLOP per year)
@@ -3388,5 +3565,3 @@ if __name__ == "__main__":
   # New overlay fraction plot
   # ----------------------------
   model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
-
- 

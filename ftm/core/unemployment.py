@@ -200,6 +200,7 @@ def second_pass_reallocate(model, lm: VacancyMatchingLabourMarket, t_idx: int) -
 
     # 1) Shrink total labour by the unemployment stock -----------------------
     L_effective = max(0.0, model.labour[t_idx] - lm.U)
+    #print(f"[second-pass] t={model.index_to_time(t_idx):.2f} year | U={lm.U:.2e} | L_total: {model.labour[t_idx]:.2e} → {L_effective:.2e}")
     model.labour[t_idx] = L_effective
 
     # 2) Propagate the change to sub-budgets used inside production ----------
@@ -210,6 +211,8 @@ def second_pass_reallocate(model, lm: VacancyMatchingLabourMarket, t_idx: int) -
     model.labour_software_rnd[t_idx] = L_effective * model.frac_labour_software_rnd[t_idx]
 
     # 3) Re-run the sector production routines ------------------------------
+    #print("[second-pass] Re-running production routines...")
     model.goods_production(t_idx)
     model.hardware_rnd_production(t_idx)
-    model.software_rnd_production(t_idx) 
+    model.software_rnd_production(t_idx)
+    #print("[second-pass] Done.") 

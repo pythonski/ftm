@@ -1,5 +1,5 @@
 {
-    "title": "updated_baseline",
+    "title": "aggressive",
     "full_automation_requirements_training": 2e36,
     "flop_gap_training": 1e8,
     "goods_vs_rnd_requirements_training": 3,
@@ -82,5 +82,15 @@
     "kappa_compute": 0.1,
     "kappa_hardware": 1,
     "kappa_labour": 0.2,
-    "t_cap": 2050
+    "t_cap": 2050,
+    "unemployment_enabled": true,
+    "unemployment_params": {
+    "logistic_k": 15,
+    "logistic_p": 0.08,
+    "immediate_reemployment_frac": 0.15,
+    "zeta_V": 0.002,
+    "delta_V": 0.7,
+    "m": 0.3,
+    "alpha": 0.4
+  }
   }

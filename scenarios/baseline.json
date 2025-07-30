@@ -60,5 +60,15 @@
   "kappa_compute": 0.1,
   "kappa_hardware": 1,
   "kappa_labour": 0.2,
-  "t_cap": 2050
+  "t_cap": 2050,
+  "unemployment_enabled": true,
+  "unemployment_params": {
+    "logistic_k": 1.0,
+    "logistic_p": 1.0,
+    "immediate_reemployment_frac": 0.2,
+    "zeta_V": 1e-4,
+    "delta_V": 0.1,
+    "m": 0.3,
+    "alpha": 0.4
+  }
 }

@@ -64,7 +64,17 @@
       "year": 2028,
       "ooms": 4,
       "software_multiplier": 1.0,
-      "enabled": true
+      "enabled": false
     }
-  ]
+  ],
+  "unemployment_enabled": true,
+  "unemployment_params": {
+    "logistic_k": 1.0,
+    "logistic_p": 0.0,
+    "immediate_reemployment_frac": 0.2,
+    "zeta_V": 1e-4,
+    "delta_V": 0.1,
+    "m": 0.3,
+    "alpha": 0.4
+  }
 }
