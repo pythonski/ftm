@@ -2921,7 +2921,7 @@ class SimulateTakeOff():
       x = self.timesteps
       u_rate = self.U / (self.labour + self.U) * 100
 
-    plt.plot(x, u_rate, label='Unemployment Rate (%)', linestyle="", marker="o")
+    plt.plot(x, u_rate, label='Unemployment Rate (%)')
     plt.ylim(0, 100)
     plt.ylabel('Unemployment Rate (%)')
     plt.title('Unemployment Rate over time')

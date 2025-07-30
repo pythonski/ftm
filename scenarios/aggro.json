@@ -91,6 +91,7 @@
     "zeta_V": 0.002,
     "delta_V": 0.7,
     "m": 0.3,
-    "alpha": 0.4
+    "alpha": 0.4,
+    "second_pass_enabled": false
   }
   }

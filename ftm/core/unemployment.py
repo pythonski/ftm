@@ -50,6 +50,9 @@ class VacancyMatchingParams:
     m: float = 0.30        # Total factor productivity of the matching function
     alpha: float = 0.40    # Elasticity of matches w.r.t. unemployed workers (rest is vacancies)
 
+    # Second pass dynamics --------------------------------------------------
+    second_pass_enabled: bool = True  # Whether to perform second pass reallocation
+
 
 class VacancyMatchingLabourMarket:
     """Implements a simple stock-flow labour market with unemployment frictions.
@@ -196,11 +199,17 @@ def second_pass_reallocate(model, lm: VacancyMatchingLabourMarket, t_idx: int) -
     * Capital and compute budgets are **not** adjusted during the second pass –
       only labour inputs change.  This is consistent with the idea that capital
       and compute budgets are set at the beginning of the year.
+    * If *second_pass_enabled* is False in the labour market parameters, this
+      function returns early without performing any reallocation.
     """
+
+    # Check if second pass is enabled
+    if not lm.params.second_pass_enabled:
+        return
 
     # 1) Shrink total labour by the unemployment stock -----------------------
     L_effective = max(0.0, model.labour[t_idx] - lm.U)
-    #print(f"[second-pass] t={model.index_to_time(t_idx):.2f} year | U={lm.U:.2e} | L_total: {model.labour[t_idx]:.2e} → {L_effective:.2e}")
+    print(f"[second-pass] t={model.index_to_time(t_idx):.2f} year | U={lm.U:.2e} | L_total: {model.labour[t_idx]:.2e} → {L_effective:.2e}")
     model.labour[t_idx] = L_effective
 
     # 2) Propagate the change to sub-budgets used inside production ----------
@@ -211,8 +220,8 @@ def second_pass_reallocate(model, lm: VacancyMatchingLabourMarket, t_idx: int) -
     model.labour_software_rnd[t_idx] = L_effective * model.frac_labour_software_rnd[t_idx]
 
     # 3) Re-run the sector production routines ------------------------------
-    #print("[second-pass] Re-running production routines...")
+    print("[second-pass] Re-running production routines...")
     model.goods_production(t_idx)
     model.hardware_rnd_production(t_idx)
     model.software_rnd_production(t_idx)
-    #print("[second-pass] Done.") 
+    print("[second-pass] Done.") 
