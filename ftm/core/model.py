@@ -15,6 +15,10 @@ from .unemployment import (
   compute_freed_labour_by_sector,
   second_pass_reallocate,
 )
+from .legacy_unemployment import (
+  LegacyUnemploymentParams,
+  LegacyUnemploymentModel,
+)
 
 # TODO Temporary really hacky way to handle the state (as a middle step in the transition to the final code)
 class StateDef:
@@ -192,6 +196,8 @@ class SimulateTakeOff():
       # --- NEW: unemployment parameters ---
       unemployment_enabled=False,
       unemployment_params: dict = None,
+      unemployment_type: str = 'vacancy_matching',  # 'vacancy_matching' or 'legacy'
+      unemployment_params_legacy: dict = None,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -228,15 +234,34 @@ class SimulateTakeOff():
     # --- NEW ---
     # Initialise the labour market model (if enabled)
     self.unemployment_enabled = unemployment_enabled
+    self.unemployment_type = unemployment_type
+    
     if self.unemployment_enabled:
       if unemployment_params is None:
         unemployment_params = {}
-      vm_params = VacancyMatchingParams(**unemployment_params)
-      self.labour_market = VacancyMatchingLabourMarket(vm_params, self.t_step)
+      
+      if unemployment_type == 'legacy':
+        # Use legacy unemployment model
+        # Check if legacy-specific parameters are provided
+        if hasattr(self, 'unemployment_params_legacy') and self.unemployment_params_legacy is not None:
+          legacy_params = LegacyUnemploymentParams(**self.unemployment_params_legacy)
+        else:
+          # For legacy system, only use parameters that are valid for LegacyUnemploymentParams
+          legacy_param_names = {
+            'redeployment_rate', 'job_finding_base_rate', 'job_finding_gwp_sensitivity',
+            'job_finding_auto_exponent', 'displacement_k', 'displacement_mid', 'second_pass_enabled'
+          }
+          legacy_params_dict = {k: v for k, v in unemployment_params.items() if k in legacy_param_names}
+          legacy_params = LegacyUnemploymentParams(**legacy_params_dict)
+        self.labour_market = LegacyUnemploymentModel(legacy_params, self.t_step)
+      else:
+        # Use vacancy matching model (default)
+        vm_params = VacancyMatchingParams(**unemployment_params)
+        self.labour_market = VacancyMatchingLabourMarket(vm_params, self.t_step)
     else:
       self.labour_market = None
 
-    print(f"Unemployment enabled in __init__: {self.unemployment_enabled}")
+    print(f"Unemployment enabled in __init__: {self.unemployment_enabled} (type: {self.unemployment_type})")
 
   def check_input_validity(self):
     assert self.flop_gap_training >= 1
@@ -665,15 +690,34 @@ class SimulateTakeOff():
             # 2. Compute change in automation %
             delta_auto = self.frac_automatable_tasks[t_idx] - self.frac_automatable_tasks[t_idx-1]
 
-            # 3. Advance the labour market state
-            lm_stats = self.labour_market.step(freed_total, delta_auto, self.gwp[t_idx])
+            # 3. Advance the labour market state based on type
+            if self.unemployment_type == 'legacy':
+              # Calculate GWP growth for legacy model
+              gwp_growth = (self.gwp[t_idx] / self.gwp[t_idx-1] - 1.0) if self.gwp[t_idx-1] > 0 else 0.0
+              automation_fraction = self.frac_automatable_tasks[t_idx]
+              
+              lm_stats = self.labour_market.step(
+                freed_total, delta_auto, self.gwp[t_idx], 
+                self.labour[t_idx], gwp_growth, automation_fraction
+              )
+              
+              # Store legacy unemployment state variables
+              self.U[t_idx] = lm_stats['unemployed_labour']
+              self.V[t_idx] = 0.0  # Legacy model doesn't track vacancies
+              
+              # Re-run production with reduced labour supply (second pass)
+              second_pass_reallocate(self, self.labour_market, t_idx)
 
-            # 4. Store market state variables
-            self.U[t_idx] = lm_stats['U']
-            self.V[t_idx] = lm_stats['V']
+            else:
+              # Use vacancy matching model
+              lm_stats = self.labour_market.step(freed_total, delta_auto, self.gwp[t_idx])
 
-            # 5. Re-run production with reduced labour supply (second pass)
-            second_pass_reallocate(self, self.labour_market, t_idx)
+              # Store market state variables
+              self.U[t_idx] = lm_stats['U']
+              self.V[t_idx] = lm_stats['V']
+
+              # Re-run production with reduced labour supply (second pass)
+              second_pass_reallocate(self, self.labour_market, t_idx)
 
           elif self.unemployment_enabled:
             # On the first step, just initialise the state
