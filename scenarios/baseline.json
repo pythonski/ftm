@@ -1,5 +1,5 @@
 {
-  "title": "baseline",
+  "title": "central",
   "full_automation_requirements_training": 2e36,
   "flop_gap_training": 1e8,
   "goods_vs_rnd_requirements_training": 3,
@@ -60,7 +60,7 @@
   "kappa_compute": 0.1,
   "kappa_hardware": 1,
   "kappa_labour": 0.2,
-  "t_cap": 2050,
+  "t_cap": 2033,
   "unemployment_enabled": true,
     "unemployment_type": "legacy",
     "unemployment_params": {

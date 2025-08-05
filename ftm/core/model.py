@@ -6,6 +6,7 @@ import math
 import matplotlib.ticker as _mticker
 import os
 import sys
+import plotly.graph_objects as go  # type: ignore  # Added for interactive overlay plots
 
 from . import utils
 from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
@@ -192,6 +193,7 @@ class SimulateTakeOff():
       
       # Plot customization
       t_cap = None,
+      t_cap_overlays = 2033,  # General cap for all overlay plots that overrides individual t_cap values
       
       # --- NEW: unemployment parameters ---
       unemployment_enabled=False,
@@ -2643,9 +2645,12 @@ class SimulateTakeOff():
       'C→Training'       : self.frac_compute_training,
     }
 
-    # Apply t_cap if specified
-    if t_cap is not None:
-      idx_cap = min(self.time_to_index(t_cap), self.t_idx)
+    # Use t_cap_overlays if available, otherwise use the passed t_cap
+    effective_t_cap = getattr(self, 't_cap_overlays', None) if hasattr(self, 't_cap_overlays') and self.t_cap_overlays is not None else t_cap
+
+    # Apply effective_t_cap if specified
+    if effective_t_cap is not None:
+      idx_cap = min(self.time_to_index(effective_t_cap), self.t_idx)
       x = self.timesteps[:idx_cap]
       series = {label: arr[:idx_cap] for label, arr in series.items()}
     else:
@@ -2707,7 +2712,7 @@ class SimulateTakeOff():
   def save_csv_data(self, save_dir, t_cap=None):
     """Save CSV files with GWP, largest training run, automation levels, and unemployment data.
     
-    Creates CSV files with data only for round years (integer years):
+    Creates CSV files with data for all timesteps from beginning to t_cap:
     - gwp_data.csv: Year and GWP values
     - largest_training_run_data.csv: Year and largest training run values  
     - automation_levels_data.csv: Year, goods automation %, and R&D automation %
@@ -2715,9 +2720,12 @@ class SimulateTakeOff():
     """
     import os
     
-    # Apply t_cap if specified
-    if t_cap is not None:
-      idx_cap = min(self.time_to_index(t_cap), self.t_idx)
+    # Use t_cap_overlays if available, otherwise use the passed t_cap
+    effective_t_cap = getattr(self, 't_cap_overlays', None) if hasattr(self, 't_cap_overlays') and self.t_cap_overlays is not None else t_cap
+    
+    # Apply effective_t_cap if specified
+    if effective_t_cap is not None:
+      idx_cap = min(self.time_to_index(effective_t_cap), self.t_idx)
       years = self.timesteps[:idx_cap]
       gwp_data = self.gwp[:idx_cap]
       training_run_data = self.biggest_training_run[:idx_cap]
@@ -2734,43 +2742,34 @@ class SimulateTakeOff():
       if self.unemployment_enabled:
         unemployment_rate = self.U / (self.labour + self.U) * 100
     
-    # Filter for round years only (integer years)
-    round_year_mask = np.abs(years - np.round(years)) < 0.01  # within 0.01 years of integer
-    round_years = years[round_year_mask]
-    round_gwp = gwp_data[round_year_mask]
-    round_training = training_run_data[round_year_mask]
-    round_goods_automation = goods_automation[round_year_mask]
-    round_rnd_automation = rnd_automation[round_year_mask]
-    if self.unemployment_enabled:
-      round_unemployment_rate = unemployment_rate[round_year_mask]
-    
+    # Use all timesteps instead of filtering for round years only
     # Shift years by +3
-    round_years_shifted = round_years + 3
+    years_shifted = years + 3
     
     # Round automation percentages to integers
-    round_goods_automation = np.round(round_goods_automation).astype(int)
-    round_rnd_automation = np.round(round_rnd_automation).astype(int)
+    goods_automation_rounded = np.round(goods_automation).astype(int)
+    rnd_automation_rounded = np.round(rnd_automation).astype(int)
     if self.unemployment_enabled:
-      round_unemployment_rate = np.round(round_unemployment_rate, 1)  # Round to 1 decimal place
+      unemployment_rate_rounded = np.round(unemployment_rate, 1)  # Round to 1 decimal place
     
     # Format training run values to 3 significant digits in scientific notation
-    round_training_formatted = [f"{val:.2e}" for val in round_training]
+    training_formatted = [f"{val:.2e}" for val in training_run_data]
     
     # Create DataFrames
     gwp_df = pd.DataFrame({
-      'Year': round_years_shifted,
-      'GWP': round_gwp
+      'Year': years_shifted,
+      'GWP': gwp_data
     })
     
     training_run_df = pd.DataFrame({
-      'Year': round_years_shifted,
-      'Largest_Training_Run': round_training_formatted
+      'Year': years_shifted,
+      'Largest_Training_Run': training_formatted
     })
     
     automation_df = pd.DataFrame({
-      'Year': round_years_shifted,
-      'Goods_Automation_Percent': round_goods_automation,
-      'RND_Automation_Percent': round_rnd_automation
+      'Year': years_shifted,
+      'Goods_Automation_Percent': goods_automation_rounded,
+      'RND_Automation_Percent': rnd_automation_rounded
     })
     
     # Save CSV files
@@ -2781,8 +2780,8 @@ class SimulateTakeOff():
     # Save unemployment data if enabled
     if self.unemployment_enabled:
       unemployment_df = pd.DataFrame({
-        'Year': round_years_shifted,
-        'Unemployment_Rate_Percent': round_unemployment_rate
+        'Year': years_shifted,
+        'Unemployment_Rate_Percent': unemployment_rate_rounded
       })
       unemployment_df.to_csv(os.path.join(save_dir, 'unemployment_data.csv'), index=False)
     
@@ -2956,9 +2955,12 @@ class SimulateTakeOff():
 
     plt.figure(figsize=(14, 8), dpi=80)
     
-    # Apply t_cap if specified
-    if t_cap is not None:
-      idx_cap = min(self.time_to_index(t_cap), self.t_idx)
+    # Use t_cap_overlays if available, otherwise use the passed t_cap
+    effective_t_cap = getattr(self, 't_cap_overlays', None) if hasattr(self, 't_cap_overlays') and self.t_cap_overlays is not None else t_cap
+    
+    # Apply effective_t_cap if specified
+    if effective_t_cap is not None:
+      idx_cap = min(self.time_to_index(effective_t_cap), self.t_idx)
       x = self.timesteps[:idx_cap]
       u_rate = self.U[:idx_cap] / (self.labour[:idx_cap] + self.U[:idx_cap]) * 100
     else:
@@ -2986,7 +2988,7 @@ class SimulateTakeOff():
 def save_overlay_csv_data(models, save_dir, t_cap=None):
   """Save CSV files with overlay data for multiple scenarios.
   
-  Creates CSV files with data from all models (only round years):
+  Creates CSV files with data from all models (all timesteps from beginning to t_cap):
   - gwp_overlay_data.csv: Year and GWP values for each scenario
   - largest_training_run_overlay_data.csv: Year and largest training run values for each scenario
   - automation_levels_overlay_data.csv: Year and automation percentages for each scenario
@@ -2998,10 +3000,20 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
   all_data = {}
   has_unemployment_models = False
   
+  # Check if any model has t_cap_overlays specified
+  t_cap_overlays = None
   for name, model in models:
-    # Apply t_cap if specified
-    if t_cap is not None:
-      idx_cap = min(model.time_to_index(t_cap), model.t_idx)
+    if hasattr(model, 't_cap_overlays') and model.t_cap_overlays is not None:
+      t_cap_overlays = model.t_cap_overlays
+      break
+  
+  # Use t_cap_overlays if available, otherwise use the passed t_cap
+  effective_t_cap = t_cap_overlays if t_cap_overlays is not None else t_cap
+  
+  for name, model in models:
+    # Apply effective_t_cap if specified
+    if effective_t_cap is not None:
+      idx_cap = min(model.time_to_index(effective_t_cap), model.t_idx)
       years = model.timesteps[:idx_cap]
       gwp_data = model.gwp[:idx_cap]
       training_run_data = model.biggest_training_run[:idx_cap]
@@ -3020,39 +3032,30 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
         unemployment_rate = model.U / (model.labour + model.U) * 100
         has_unemployment_models = True
     
-    # Filter for round years only (integer years)
-    round_year_mask = np.abs(years - np.round(years)) < 0.01  # within 0.01 years of integer
-    round_years = years[round_year_mask]
-    round_gwp = gwp_data[round_year_mask]
-    round_training = training_run_data[round_year_mask]
-    round_goods_automation = goods_automation[round_year_mask]
-    round_rnd_automation = rnd_automation[round_year_mask]
-    if model.unemployment_enabled:
-      round_unemployment_rate = unemployment_rate[round_year_mask]
-    
+    # Use all timesteps instead of filtering for round years only
     # Shift years by +3
-    round_years_shifted = round_years + 3
+    years_shifted = years + 3
     
     # Round automation percentages to integers
-    round_goods_automation = np.round(round_goods_automation).astype(int)
-    round_rnd_automation = np.round(round_rnd_automation).astype(int)
+    goods_automation_rounded = np.round(goods_automation).astype(int)
+    rnd_automation_rounded = np.round(rnd_automation).astype(int)
     if model.unemployment_enabled:
-      round_unemployment_rate = np.round(round_unemployment_rate, 1)  # Round to 1 decimal place
+      unemployment_rate_rounded = np.round(unemployment_rate, 1)  # Round to 1 decimal place
     
     # Format training run values to 3 significant digits in scientific notation
-    round_training_formatted = [f"{val:.2e}" for val in round_training]
+    training_formatted = [f"{val:.2e}" for val in training_run_data]
     
     # Store data with scenario name
     scenario_name = name.replace(' ', '_').replace('-', '_').lower()
     scenario_data = {
-      'years': round_years_shifted,
-      'gwp': round_gwp,
-      'training_run': round_training_formatted,
-      'goods_automation': round_goods_automation,
-      'rnd_automation': round_rnd_automation
+      'years': years_shifted,
+      'gwp': gwp_data,
+      'training_run': training_formatted,
+      'goods_automation': goods_automation_rounded,
+      'rnd_automation': rnd_automation_rounded
     }
     if model.unemployment_enabled:
-      scenario_data['unemployment_rate'] = round_unemployment_rate
+      scenario_data['unemployment_rate'] = unemployment_rate_rounded
     
     all_data[scenario_name] = scenario_data
   
@@ -3152,96 +3155,110 @@ if __name__ == "__main__":
         ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
         ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
 
-      # Get t_cap from the first model (assuming all models have the same t_cap)
-      t_cap = getattr(models[0][1], 't_cap', None) if models else None
+      # Check if any model has t_cap_overlays specified
+      t_cap_overlays = None
+      for name, m in models:
+        if hasattr(m, 't_cap_overlays') and m.t_cap_overlays is not None:
+          t_cap_overlays = m.t_cap_overlays
+          break
+      
+      # Use t_cap_overlays if available, otherwise get t_cap from the first model
+      effective_t_cap = t_cap_overlays if t_cap_overlays is not None else getattr(models[0][1], 't_cap', None) if models else None
 
       # 1) GWP overlay ------------------------------------------------
-      plt.figure(figsize=(14, 8), dpi=80)
+      fig = go.Figure()
       for idx, (name, m) in enumerate(models):
-        if t_cap is not None:
-          idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
           x = m.timesteps[:idx_cap]
           y = m.gwp[:idx_cap]
         else:
           x = m.timesteps
           y = m.gwp
-        plt.plot(x, y, label=name, color=colors[idx % len(colors)])
-      plt.yscale('log')
-      plt.title('GWP over time – overlay')
-      plt.legend()
-      _shift_x()
-      plt.savefig(os.path.join(overlay_dir, 'gwp.png'), dpi=300, bbox_inches='tight')
-      plt.close('all')
+
+        # Shift X-axis labels by +3 years to replicate legacy behaviour
+        x_shifted = x + _YEAR_SHIFT
+        fig.add_trace(go.Scatter(x=x_shifted, y=y, mode='lines+markers', name=name,
+                                 line=dict(color=colors[idx % len(colors)]),
+                                 marker=dict(size=8, color=colors[idx % len(colors)])))
+
+      fig.update_yaxes(type='log')
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='GWP over time – overlay', template='plotly_white')
+      fig.write_image(os.path.join(overlay_dir, 'gwp.png'), width=1400, height=800)
 
       # 2) Automation percentage overlay -----------------------------
-      plt.figure(figsize=(14, 8), dpi=80)
+      fig = go.Figure()
       for idx, (name, m) in enumerate(models):
         color = colors[idx % len(colors)]
         full_auto_year = m.timeline_metrics['automation_gns_100%']
         idx_end = m.t_idx if np.isnan(full_auto_year) else min(m.time_to_index(full_auto_year + 1), m.t_idx)
         
-        # Apply t_cap if specified
-        if t_cap is not None:
-          idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
           idx_end = min(idx_end, idx_cap)
         
-        x_vals = m.timesteps[:idx_end]
-        plt.plot(x_vals, m.frac_tasks_automated_goods[:idx_end] * 100,
-                 label=name, color=color)
-      plt.ylabel('Percentage of tasks automated')
-      plt.ylim(0, 100)
-      plt.title('Automation percentage over time – overlay')
-      plt.gca().yaxis.set_major_locator(_mticker.MultipleLocator(5))
-      plt.legend()
-      _shift_x()
-      plt.tight_layout()
-      plt.savefig(os.path.join(overlay_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
-      plt.close('all')
+        x_vals = m.timesteps[:idx_end] + _YEAR_SHIFT
+        y_vals = m.frac_tasks_automated_goods[:idx_end] * 100
+        fig.add_trace(go.Scatter(x=x_vals, y=y_vals, mode='lines+markers', name=name, 
+                                 line=dict(color=color),
+                                 marker=dict(size=8, color=color)))
+
+      # y-axis title updated below via update_layout; remove previous explicit title arg
+      # (Plotly raises a warning if both are set.)
+      fig.update_yaxes(range=[0, 100], dtick=5)
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='Automation percentage over time – overlay', template='plotly_white',
+                        yaxis_title='Percentage of tasks automated')
+      fig.write_image(os.path.join(overlay_dir, 'automation_percent.png'), width=1400, height=800)
 
       # 3) Largest training run overlay ------------------------------
-      plt.figure(figsize=(14, 8), dpi=80)
+      fig = go.Figure()
       for idx, (name, m) in enumerate(models):
         color = colors[idx % len(colors)]
-        # Apply t_cap if specified
-        if t_cap is not None:
-          idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
           x = m.timesteps[:idx_cap]
           y = m.biggest_training_run[:idx_cap]
         else:
           x = m.timesteps
           y = m.biggest_training_run
-        plt.plot(x, y, label=name, color=color)
-      plt.yscale('log')
-      plt.title('Largest training run over time – overlay')
-      plt.legend()
-      _shift_x()
-      plt.savefig(os.path.join(overlay_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
-      plt.close('all')
+
+        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y, mode='lines+markers', name=name, 
+                                 line=dict(color=color),
+                                 marker=dict(size=8, color=color)))
+
+      fig.update_yaxes(type='log')
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='Largest training run over time – overlay', template='plotly_white')
+      fig.write_image(os.path.join(overlay_dir, 'largest_training_run.png'), width=1400, height=800)
 
       # 4) Unemployment rate overlay (if any model has unemployment enabled)
       unemployment_models = [(name, m) for name, m in models if m.unemployment_enabled]
       if unemployment_models:
-        plt.figure(figsize=(14, 8), dpi=80)
+        fig = go.Figure()
         for idx, (name, m) in enumerate(unemployment_models):
-          if t_cap is not None:
-            idx_cap = min(m.time_to_index(t_cap), m.t_idx)
+          if effective_t_cap is not None:
+            idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
             x = m.timesteps[:idx_cap]
             u_rate = m.U[:idx_cap] / (m.labour[:idx_cap] + m.U[:idx_cap]) * 100
           else:
             x = m.timesteps
             u_rate = m.U / (m.labour + m.U) * 100
-          plt.plot(x, u_rate, label=name, color=colors[idx % len(colors)])
-        plt.ylim(0, 100)
-        plt.ylabel('Unemployment Rate (%)')
-        plt.title('Unemployment Rate over time – overlay')
-        plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
-        plt.tight_layout()
-        _shift_x()
-        plt.savefig(os.path.join(overlay_dir, 'unemployment_rate.png'), dpi=300, bbox_inches='tight')
-        plt.close('all')
+
+          fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=u_rate, mode='lines+markers', name=name,
+                                   line=dict(color=colors[idx % len(colors)]),
+                                   marker=dict(size=8, color=colors[idx % len(colors)])))
+
+        fig.update_yaxes(range=[0, 100], title='Unemployment Rate (%)')
+        fig.update_xaxes(dtick=5)
+        fig.update_layout(title='Unemployment Rate over time – overlay', template='plotly_white',
+                          legend=dict(x=1.02, y=1, xanchor='left', yanchor='top'),
+                          yaxis_title='Unemployment Rate (%)')
+        fig.write_image(os.path.join(overlay_dir, 'unemployment_rate.png'), width=1400, height=800)
 
       # 5) Save CSV files with overlay data
-      save_overlay_csv_data(models, overlay_dir, t_cap)
+      save_overlay_csv_data(models, overlay_dir, effective_t_cap)
 
       # Exit – skip legacy per-scenario plotting
       sys.exit(0)

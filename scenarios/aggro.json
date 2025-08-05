@@ -82,7 +82,7 @@
     "kappa_compute": 0.1,
     "kappa_hardware": 1,
     "kappa_labour": 0.2,
-    "t_cap": 2050,
+    "t_cap": 2033,
     "unemployment_enabled": true,
     "unemployment_type": "legacy",
     "unemployment_params": {
