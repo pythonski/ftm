@@ -61,6 +61,7 @@
   "kappa_hardware": 1,
   "kappa_labour": 0.2,
   "t_cap": 2033,
+  "color": "#f47d5b",
   "unemployment_enabled": true,
     "unemployment_type": "legacy",
     "unemployment_params": {

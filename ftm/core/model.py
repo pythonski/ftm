@@ -3002,7 +3002,7 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
   
   # Check if any model has t_cap_overlays specified
   t_cap_overlays = None
-  for name, model in models:
+  for name, model, color in models:
     if hasattr(model, 't_cap_overlays') and model.t_cap_overlays is not None:
       t_cap_overlays = model.t_cap_overlays
       break
@@ -3010,7 +3010,7 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
   # Use t_cap_overlays if available, otherwise use the passed t_cap
   effective_t_cap = t_cap_overlays if t_cap_overlays is not None else t_cap
   
-  for name, model in models:
+  for name, model, color in models:
     # Apply effective_t_cap if specified
     if effective_t_cap is not None:
       idx_cap = min(model.time_to_index(effective_t_cap), model.t_idx)
@@ -3133,14 +3133,14 @@ if __name__ == "__main__":
     if len(param_jsons) > 1:
       import sys, numpy as np
 
-      models = []  # List[(title, SimulateTakeOff)]
+      models = []  # List[(title, SimulateTakeOff, color)]
       for json_path in param_jsons:
-        title, json_params = utils.load_parameters_from_json(json_path)
+        title, json_params, color = utils.load_parameters_from_json(json_path)
         if title is None:
           title = os.path.splitext(os.path.basename(json_path))[0]
         m = SimulateTakeOff(**json_params, title=title)
         m.run_simulation()
-        models.append((title, m))
+        models.append((title, m, color))
 
       # ----------------- Overlay plotting helpers -----------------
       _BASE_PLOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -3157,7 +3157,7 @@ if __name__ == "__main__":
 
       # Check if any model has t_cap_overlays specified
       t_cap_overlays = None
-      for name, m in models:
+      for name, m, color in models:
         if hasattr(m, 't_cap_overlays') and m.t_cap_overlays is not None:
           t_cap_overlays = m.t_cap_overlays
           break
@@ -3167,7 +3167,7 @@ if __name__ == "__main__":
 
       # 1) GWP overlay ------------------------------------------------
       fig = go.Figure()
-      for idx, (name, m) in enumerate(models):
+      for idx, (name, m, color) in enumerate(models):
         if effective_t_cap is not None:
           idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
           x = m.timesteps[:idx_cap]
@@ -3176,11 +3176,14 @@ if __name__ == "__main__":
           x = m.timesteps
           y = m.gwp
 
+        # Use color from JSON if available, otherwise fall back to default color cycle
+        plot_color = color if color is not None else colors[idx % len(colors)]
+        
         # Shift X-axis labels by +3 years to replicate legacy behaviour
         x_shifted = x + _YEAR_SHIFT
         fig.add_trace(go.Scatter(x=x_shifted, y=y, mode='lines+markers', name=name,
-                                 line=dict(color=colors[idx % len(colors)]),
-                                 marker=dict(size=8, color=colors[idx % len(colors)])))
+                                 line=dict(color=plot_color),
+                                 marker=dict(size=8, color=plot_color)))
 
       fig.update_yaxes(type='log')
       fig.update_xaxes(dtick=5)
@@ -3189,8 +3192,9 @@ if __name__ == "__main__":
 
       # 2) Automation percentage overlay -----------------------------
       fig = go.Figure()
-      for idx, (name, m) in enumerate(models):
-        color = colors[idx % len(colors)]
+      for idx, (name, m, color) in enumerate(models):
+        # Use color from JSON if available, otherwise fall back to default color cycle
+        plot_color = color if color is not None else colors[idx % len(colors)]
         full_auto_year = m.timeline_metrics['automation_gns_100%']
         idx_end = m.t_idx if np.isnan(full_auto_year) else min(m.time_to_index(full_auto_year + 1), m.t_idx)
         
@@ -3201,21 +3205,24 @@ if __name__ == "__main__":
         x_vals = m.timesteps[:idx_end] + _YEAR_SHIFT
         y_vals = m.frac_tasks_automated_goods[:idx_end] * 100
         fig.add_trace(go.Scatter(x=x_vals, y=y_vals, mode='lines+markers', name=name, 
-                                 line=dict(color=color),
-                                 marker=dict(size=8, color=color)))
+                                 line=dict(color=plot_color),
+                                 marker=dict(size=8, color=plot_color)))
 
       # y-axis title updated below via update_layout; remove previous explicit title arg
       # (Plotly raises a warning if both are set.)
       fig.update_yaxes(range=[0, 100], dtick=5)
       fig.update_xaxes(dtick=5)
       fig.update_layout(title='Automation percentage over time – overlay', template='plotly_white',
-                        yaxis_title='Percentage of tasks automated')
+                        yaxis_title='Percentage of tasks automated',
+                        legend=dict(x=0.02, y=0.98, xanchor='left', yanchor='top', 
+                                   font=dict(size=16), bgcolor='rgba(255,255,255,0.8)'))
       fig.write_image(os.path.join(overlay_dir, 'automation_percent.png'), width=1400, height=800)
 
       # 3) Largest training run overlay ------------------------------
       fig = go.Figure()
-      for idx, (name, m) in enumerate(models):
-        color = colors[idx % len(colors)]
+      for idx, (name, m, color) in enumerate(models):
+        # Use color from JSON if available, otherwise fall back to default color cycle
+        plot_color = color if color is not None else colors[idx % len(colors)]
         if effective_t_cap is not None:
           idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
           x = m.timesteps[:idx_cap]
@@ -3225,8 +3232,8 @@ if __name__ == "__main__":
           y = m.biggest_training_run
 
         fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y, mode='lines+markers', name=name, 
-                                 line=dict(color=color),
-                                 marker=dict(size=8, color=color)))
+                                 line=dict(color=plot_color),
+                                 marker=dict(size=8, color=plot_color)))
 
       fig.update_yaxes(type='log')
       fig.update_xaxes(dtick=5)
@@ -3234,10 +3241,12 @@ if __name__ == "__main__":
       fig.write_image(os.path.join(overlay_dir, 'largest_training_run.png'), width=1400, height=800)
 
       # 4) Unemployment rate overlay (if any model has unemployment enabled)
-      unemployment_models = [(name, m) for name, m in models if m.unemployment_enabled]
+      unemployment_models = [(name, m, color) for name, m, color in models if m.unemployment_enabled]
       if unemployment_models:
         fig = go.Figure()
-        for idx, (name, m) in enumerate(unemployment_models):
+        for idx, (name, m, color) in enumerate(unemployment_models):
+          # Use color from JSON if available, otherwise fall back to default color cycle
+          plot_color = color if color is not None else colors[idx % len(colors)]
           if effective_t_cap is not None:
             idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
             x = m.timesteps[:idx_cap]
@@ -3247,8 +3256,8 @@ if __name__ == "__main__":
             u_rate = m.U / (m.labour + m.U) * 100
 
           fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=u_rate, mode='lines+markers', name=name,
-                                   line=dict(color=colors[idx % len(colors)]),
-                                   marker=dict(size=8, color=colors[idx % len(colors)])))
+                                   line=dict(color=plot_color),
+                                   marker=dict(size=8, color=plot_color)))
 
         fig.update_yaxes(range=[0, 100], title='Unemployment Rate (%)')
         fig.update_xaxes(dtick=5)
@@ -3267,7 +3276,7 @@ if __name__ == "__main__":
     # SINGLE JSON → create folder and save plots
     # --------------------------------------------------------------
     json_path = param_jsons[0]
-    title, json_params = utils.load_parameters_from_json(json_path)
+    title, json_params, color = utils.load_parameters_from_json(json_path)
     model = SimulateTakeOff(**json_params, title=title)
     
     # Create folder named after the title for saving plots
@@ -3304,7 +3313,9 @@ if __name__ == "__main__":
     else:
       x = model.timesteps
       y = model.gwp
-    plt.plot(x, y, label='GWP', color='black')
+    # Use color from JSON if available, otherwise use black
+    plot_color = color if color is not None else 'black'
+    plt.plot(x, y, label='GWP', color=plot_color)
     plt.yscale('log')
     plt.title('GWP over time')
     plt.legend()
@@ -3324,8 +3335,11 @@ if __name__ == "__main__":
       idx_end = min(idx_end, idx_cap)
     
     x_vals = model.timesteps[:idx_end]
-    plt.plot(x_vals, model.frac_tasks_automated_goods[:idx_end] * 100, label='Goods', color='blue')
-    plt.plot(x_vals, model.frac_tasks_automated_rnd[:idx_end] * 100, label='R&D', color='orange')
+    # Use color from JSON if available, otherwise use default colors
+    goods_color = color if color is not None else 'blue'
+    rnd_color = color if color is not None else 'orange'
+    plt.plot(x_vals, model.frac_tasks_automated_goods[:idx_end] * 100, label='Goods', color=goods_color)
+    plt.plot(x_vals, model.frac_tasks_automated_rnd[:idx_end] * 100, label='R&D', color=rnd_color)
     plt.ylabel('Percentage of tasks automated')
     plt.ylim(0, 100)
     plt.title('Automation percentage over time')
@@ -3346,7 +3360,9 @@ if __name__ == "__main__":
     else:
       x = model.timesteps
       y = model.biggest_training_run
-    plt.plot(x, y, label='Largest training run', color='green')
+    # Use color from JSON if available, otherwise use green
+    plot_color = color if color is not None else 'green'
+    plt.plot(x, y, label='Largest training run', color=plot_color)
     plt.yscale('log')
     plt.title('Largest training run over time')
     plt.legend()
@@ -3370,7 +3386,9 @@ if __name__ == "__main__":
         y_lr_growth = np.log(model.biggest_training_run[delta_idx:] / model.biggest_training_run[:len(model.biggest_training_run)-delta_idx])
       
       plt.figure(figsize=(14, 8), dpi=80)
-      plt.plot(x_lr_growth, y_lr_growth, color='green', label='Largest training run growth')
+      # Use color from JSON if available, otherwise use green
+      plot_color = color if color is not None else 'green'
+      plt.plot(x_lr_growth, y_lr_growth, color=plot_color, label='Largest training run growth')
       plt.title('Largest training run yearly growth rate')
       plt.ylabel('ln growth per year')
       plt.legend()
@@ -3393,7 +3411,9 @@ if __name__ == "__main__":
         y_growth = np.log(model.gwp[delta_idx:] / model.gwp[:len(model.gwp)-delta_idx])
       
       plt.figure(figsize=(14, 8), dpi=80)
-      plt.plot(x_growth, y_growth, color='black', label='GWP growth')
+      # Use color from JSON if available, otherwise use black
+      plot_color = color if color is not None else 'black'
+      plt.plot(x_growth, y_growth, color=plot_color, label='GWP growth')
       plt.title('GWP yearly growth rate')
       plt.ylabel('ln growth per year')
       plt.legend()
@@ -3609,7 +3629,9 @@ if __name__ == "__main__":
     y_lr_growth = np.log(model.biggest_training_run[delta_idx:delta_idx+min_len] / model.biggest_training_run[:min_len])
 
     plt.figure(figsize=(14, 8), dpi=80)
-    plt.plot(x_lr_growth, y_lr_growth, color='green', label='Largest training run growth')
+    # Use color from JSON if available, otherwise use green
+    plot_color = color if color is not None else 'green'
+    plt.plot(x_lr_growth, y_lr_growth, color=plot_color, label='Largest training run growth')
     model._plot_vlines()
 
     ax = plt.gca()

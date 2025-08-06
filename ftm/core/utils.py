@@ -668,9 +668,10 @@ def load_parameters_from_json(json_path):
   Returns
   -------
   tuple
-      ``(title, params)`` where *title* is either the value stored under the
-      ``title`` key or ``None`` if absent, and *params* is a ``dict`` suitable
-      for ``SimulateTakeOff`` keyword-initialisation.
+      ``(title, params, color)`` where *title* is either the value stored under the
+      ``title`` key or ``None`` if absent, *params* is a ``dict`` suitable
+      for ``SimulateTakeOff`` keyword-initialisation, and *color* is the HEX color
+      code from the JSON or ``None`` if absent.
   """
 
   import json
@@ -681,6 +682,9 @@ def load_parameters_from_json(json_path):
 
   # Extract an optional title
   title = data.pop("title", None)
+  
+  # Extract an optional color
+  color = data.pop("color", None)
 
   # Keep only recognised parameters
   valid_keys = set(inspect.signature(SimulateTakeOff).parameters.keys())
@@ -691,4 +695,4 @@ def load_parameters_from_json(json_path):
   if unknown_keys:
     print(f"[utils] Warning: ignoring unknown parameter keys in JSON: {unknown_keys}")
 
-  return title, params
+  return title, params, color
