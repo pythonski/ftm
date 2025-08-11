@@ -155,7 +155,7 @@ class SimulateTakeOff():
       # Metadata
       title = None,
 
-      n_labour_tasks = 100,
+      n_labour_tasks = 1000,
 
       # Metadata / feature flags
       runtime_training_tradeoff_enabled = True,
@@ -193,7 +193,7 @@ class SimulateTakeOff():
       
       # Plot customization
       t_cap = None,
-      t_cap_overlays = 2033,  # General cap for all overlay plots that overrides individual t_cap values
+      t_cap_overlays = 2032,  # General cap for all overlay plots that overrides individual t_cap values
       
       # --- NEW: unemployment parameters ---
       unemployment_enabled=False,
@@ -3181,9 +3181,8 @@ if __name__ == "__main__":
         
         # Shift X-axis labels by +3 years to replicate legacy behaviour
         x_shifted = x + _YEAR_SHIFT
-        fig.add_trace(go.Scatter(x=x_shifted, y=y, mode='lines+markers', name=name,
-                                 line=dict(color=plot_color),
-                                 marker=dict(size=8, color=plot_color)))
+        fig.add_trace(go.Scatter(x=x_shifted, y=y, mode='lines', name=name,
+                                 line=dict(color=plot_color)))
 
       fig.update_yaxes(type='log')
       fig.update_xaxes(dtick=5)
@@ -3204,9 +3203,8 @@ if __name__ == "__main__":
         
         x_vals = m.timesteps[:idx_end] + _YEAR_SHIFT
         y_vals = m.frac_tasks_automated_goods[:idx_end] * 100
-        fig.add_trace(go.Scatter(x=x_vals, y=y_vals, mode='lines+markers', name=name, 
-                                 line=dict(color=plot_color),
-                                 marker=dict(size=8, color=plot_color)))
+        fig.add_trace(go.Scatter(x=x_vals, y=y_vals, mode='lines', name=name, 
+                                 line=dict(color=plot_color)))
 
       # y-axis title updated below via update_layout; remove previous explicit title arg
       # (Plotly raises a warning if both are set.)
@@ -3231,9 +3229,8 @@ if __name__ == "__main__":
           x = m.timesteps
           y = m.biggest_training_run
 
-        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y, mode='lines+markers', name=name, 
-                                 line=dict(color=plot_color),
-                                 marker=dict(size=8, color=plot_color)))
+        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y, mode='lines', name=name, 
+                                 line=dict(color=plot_color)))
 
       fig.update_yaxes(type='log')
       fig.update_xaxes(dtick=5)
@@ -3255,9 +3252,8 @@ if __name__ == "__main__":
             x = m.timesteps
             u_rate = m.U / (m.labour + m.U) * 100
 
-          fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=u_rate, mode='lines+markers', name=name,
-                                   line=dict(color=plot_color),
-                                   marker=dict(size=8, color=plot_color)))
+          fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=u_rate, mode='lines', name=name,
+                                   line=dict(color=plot_color)))
 
         fig.update_yaxes(range=[0, 100], title='Unemployment Rate (%)')
         fig.update_xaxes(dtick=5)
