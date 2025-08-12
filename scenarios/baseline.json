@@ -82,5 +82,20 @@
         "displacement_k": 15,
         "displacement_mid": 0.08,
         "second_pass_enabled": false
-    }
+    },
+    "chinchilla_a": 406.4,
+    "chinchilla_b": 410.7,
+    "chinchilla_alpha": 0.34,
+    "chinchilla_beta": 0.28,
+    "chinchilla_compute_const": 6.0,
+    "d_net": 5.1e14,
+    "initial_data_stock": 3.0e13,
+    "lambda_net": 1.2e14,
+    "kappa_0": 2e11,
+    "kappa_1": 1e12,
+    "gamma_data": 0.5,
+    "initial_frac_compute_data": 1e-4,
+    "frac_compute_data_ceiling": 0.02,
+    "data_addon_enabled": true,
+    "pi_clip": 10.0
 }

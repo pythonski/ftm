@@ -59,7 +59,7 @@
     "kappa_compute": 0.05,
     "kappa_hardware": 1,
     "kappa_labour": 0.2,
-    "t_cap": 2040,
+    "t_cap": 2033,
     "t_cap_overlays": 2040,
     "color": "#fedf9e",
     "unemployment_enabled": true,
@@ -96,6 +96,6 @@
     "gamma_data": 0.5,
     "initial_frac_compute_data": 1e-4,
     "frac_compute_data_ceiling": 0.02,
-    "data_addon_enabled": false,
+    "data_addon_enabled": true,
     "pi_clip": 10.0
   }
