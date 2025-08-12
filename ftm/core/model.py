@@ -187,6 +187,35 @@ class SimulateTakeOff():
       kappa_hardware = 0.1,
       kappa_labour = 0.1,
       kappa_compute = 0.3,
+      # Stability clamp for payoff deltas in replicator step
+      pi_clip = 5.0,
+      
+      # --- NEW: data add-on parameters ---
+      data_addon_enabled = True,
+      # Chinchilla scaling law parameters
+      chinchilla_a = 1.0,                    # Loss coefficient for model size
+      chinchilla_b = 1.0,                    # Loss coefficient for data size
+      chinchilla_alpha = 0.34,               # Exponent for model size in loss
+      chinchilla_beta = 0.28,                # Exponent for data size in loss  
+      chinchilla_compute_const = 6.0,        # Compute constant (6ND)
+      
+      # Data sources and costs
+      d_net = 5.1e14,                        # Stock of scrappable web text (tokens)
+      initial_data_stock = 3.0e13,           # Initial curated tokens already in hand
+      lambda_net = 1.2e14,                   # Web-scrape bandwidth (tokens/year)
+      kappa_0 = 1e-9,                        # Base compute cost per token (FLOP/token)
+      kappa_1 = 1e-6,                        # Post-internet synthetic cost multiplier  
+      gamma_data = 0.5,                      # Post-internet cost exponent
+      
+      # Task-specific data requirements
+      phi_lambda = 2.0,                      # Exponential phi parameter: φ(p) = (1 - e^{-λp}) / (1 - e^{-λ})
+      
+      # Data allocation parameters
+      initial_frac_compute_data = 0.001,     # Initial fraction of compute for data
+      frac_compute_data_ceiling = 0.1,       # Maximum fraction of compute for data
+      frac_compute_data_growth = 0,          # Growth rate for data fraction (legacy)
+      frac_compute_data_growth_rampup = 0,   # Ramp-up growth rate for data fraction (legacy)
+      frac_compute_data_growth_cooldown = -0.1,  # Cool-down growth rate for data fraction (legacy)
       
       # Shocks module – pass a CSV path or a list[dict]
       shocks = None,
@@ -280,7 +309,7 @@ class SimulateTakeOff():
     # Check that the ceilings are compatible
     assert self.frac_labour_hardware_rnd_ceiling + self.frac_labour_software_rnd_ceiling < 1
     assert self.frac_compute_hardware_rnd_ceiling + self.frac_compute_software_rnd_ceiling \
-         + self.frac_compute_training_ceiling < 1
+         + self.frac_compute_training_ceiling + getattr(self, 'frac_compute_data_ceiling', 0.1) < 1
 
   def process_input_parameters(self):
     # Labour tasks
@@ -289,6 +318,10 @@ class SimulateTakeOff():
 
     # Process training and runtime flops
     self.process_automation_costs()
+
+    # Process data requirements using Chinchilla scaling laws
+    if getattr(self, 'data_addon_enabled', True):
+      self.process_data_requirements()
 
     # Define initial quantities
     self.initial_software = 1
@@ -453,6 +486,32 @@ class SimulateTakeOff():
     or np.any(np.diff(self.automation_runtime_flops_rnd) < 0.):
       raise ValueError("Assumption not met: the automation costs must be monotonically increasing.")
 
+  def process_data_requirements(self):
+    """ Initialize data requirements for goods and R&D tasks using Chinchilla scaling laws
+    """
+    
+    # Compute Chinchilla parameters
+    # k = (B*β / A*α)^(1/(α+β)) * 6^(-α/(α+β))
+    # θ = α/(α+β)
+    alpha = self.chinchilla_alpha
+    beta = self.chinchilla_beta
+    A = self.chinchilla_a
+    B = self.chinchilla_b
+    C_const = self.chinchilla_compute_const
+    
+    self.chinchilla_theta = alpha / (alpha + beta)
+    self.chinchilla_k = ((B * beta) / (A * alpha)) ** (1.0 / (alpha + beta)) * \
+                        (C_const ** (-alpha / (alpha + beta)))
+    
+    # Data requirements: D_*(τ) = k * τ^θ for each task (total data, no web/synthetic split)
+    self.data_requirements_goods = self.chinchilla_k * (self.automation_training_flops_goods ** self.chinchilla_theta)
+    self.data_requirements_rnd = self.chinchilla_k * (self.automation_training_flops_rnd ** self.chinchilla_theta)
+    
+    # Cumulative requirements for total data frontier
+    self.cum_data_requirements_goods = np.cumsum(self.data_requirements_goods)
+    self.cum_data_requirements_rnd = np.cumsum(self.data_requirements_rnd)
+    
+
   ##############################################################################
 
   def create_simulation_state(self):
@@ -504,6 +563,9 @@ class SimulateTakeOff():
     # Training compute
     self.state_def.frac_compute_training = self.state_var()
 
+    # Data compute
+    self.state_def.frac_compute_data = self.state_var()
+
     # Goods production fractional inputs
     self.state_def.frac_capital_goods = self.state_var()
     self.state_def.frac_labour_goods = self.state_var()
@@ -526,6 +588,12 @@ class SimulateTakeOff():
     self.state_def.tfp_goods = self.state_var()
     self.state_def.tfp_rnd = self.state_var()
     self.state_def.money_spent_training = self.state_var()
+
+    # --- Data stocks ---
+    self.state_def.data_web = self.state_var()
+    self.state_def.data_synthetic = self.state_var()
+    self.state_def.data_total = self.state_var()
+    self.state_def.compute_data = self.state_var()
 
     # --- Unemployment state ---
     self.state_def.U = self.state_var()
@@ -858,6 +926,19 @@ class SimulateTakeOff():
     self.money_spent_training[0] = \
       self.initial_biggest_training_run / (self.initial_software * self.initial_buyable_hardware_performance)
 
+    # Data stocks initialization
+    if getattr(self, 'data_addon_enabled', True):
+      self.data_web[0] = min(self.initial_data_stock, self.d_net)
+      self.data_synthetic[0] = max(0, self.initial_data_stock - self.d_net)
+      self.data_total[0] = self.data_web[0] + self.data_synthetic[0]
+      self.compute_data[0] = self.compute[0] * self.frac_compute_data[0]
+    else:
+      self.data_web[0] = 0.0
+      self.data_synthetic[0] = 0.0
+      self.data_total[0] = 0.0
+      self.frac_compute_data[0] = 0.0
+      self.compute_data[0] = 0.0
+
   def initialize_fractional_inputs(self):
 
     self.rampup[0] = False
@@ -880,6 +961,9 @@ class SimulateTakeOff():
     if self.initial_biggest_training_run > self.compute[0]:
       raise ValueError("Initial biggest training run is bigger than available compute")
 
+    # Data compute initialization
+    self.frac_compute_data[0] = self.initial_frac_compute_data
+
     # Goods production fractional inputs
     self.frac_capital_goods[0] = \
       1 - self.frac_capital_hardware_rnd[0]
@@ -887,7 +971,7 @@ class SimulateTakeOff():
       1 - self.frac_labour_hardware_rnd[0] - self.frac_labour_software_rnd[0]
     self.frac_compute_goods[0] = \
       1 - self.frac_compute_hardware_rnd[0] - self.frac_compute_software_rnd[0] \
-        - self.frac_compute_training[0]
+        - self.frac_compute_training[0] - self.frac_compute_data[0]
 
     # Initialize cool-down state
     self.cooldown[0] = False
@@ -909,11 +993,25 @@ class SimulateTakeOff():
       self.biggest_training_run[t_idx] = max(self.biggest_training_run[t_idx],
                                              self.biggest_training_run[t_idx-1])
 
-    # Update index of automatable tasks
-    self.automatable_tasks_goods_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_goods < self.biggest_training_run[t_idx])
-    self.automatable_tasks_rnd_no_tradeoff[t_idx] = np.sum(self.automation_training_flops_rnd < self.biggest_training_run[t_idx])
+    # Update index of automatable tasks from compute constraints
+    automatable_from_compute_goods = np.sum(self.automation_training_flops_goods < self.biggest_training_run[t_idx])
+    automatable_from_compute_rnd = np.sum(self.automation_training_flops_rnd < self.biggest_training_run[t_idx])
+    
+    if getattr(self, 'data_addon_enabled', True):
+      # Update index of automatable tasks from total data constraints (no web/synthetic split)
+      automatable_from_data_goods = np.searchsorted(self.cum_data_requirements_goods, self.data_total[t_idx], side='right')
+      automatable_from_data_rnd = np.searchsorted(self.cum_data_requirements_rnd, self.data_total[t_idx], side='right')
+      
+      # Binding constraint is the minimum of compute and data constraints
+      self.automatable_tasks_goods_no_tradeoff[t_idx] = min(automatable_from_compute_goods, automatable_from_data_goods)
+      self.automatable_tasks_rnd_no_tradeoff[t_idx] = min(automatable_from_compute_rnd, automatable_from_data_rnd)
+    else:
+      # Data add-on disabled: compute-only frontier
+      self.automatable_tasks_goods_no_tradeoff[t_idx] = automatable_from_compute_goods
+      self.automatable_tasks_rnd_no_tradeoff[t_idx] = automatable_from_compute_rnd
 
-    self.automatable_tasks_goods[t_idx] = \
+    # With runtime-training tradeoff
+    automatable_from_compute_goods_tradeoff = \
       np.sum(
           self.automation_training_flops_goods < \
           self.biggest_training_run[t_idx] \
@@ -922,7 +1020,7 @@ class SimulateTakeOff():
           else 1.)
       )
 
-    self.automatable_tasks_rnd[t_idx] = \
+    automatable_from_compute_rnd_tradeoff = \
       np.sum(
           self.automation_training_flops_rnd < \
           self.biggest_training_run[t_idx] \
@@ -930,6 +1028,13 @@ class SimulateTakeOff():
           if self.runtime_training_tradeoff is not None \
           else 1.)
       )
+      
+    if getattr(self, 'data_addon_enabled', True):
+      self.automatable_tasks_goods[t_idx] = min(automatable_from_compute_goods_tradeoff, automatable_from_data_goods)
+      self.automatable_tasks_rnd[t_idx] = min(automatable_from_compute_rnd_tradeoff, automatable_from_data_rnd)
+    else:
+      self.automatable_tasks_goods[t_idx] = automatable_from_compute_goods_tradeoff
+      self.automatable_tasks_rnd[t_idx] = automatable_from_compute_rnd_tradeoff
 
     # Update fraction of automated tasks
     self.frac_automatable_tasks_goods_no_tradeoff[t_idx] =  \
@@ -969,6 +1074,96 @@ class SimulateTakeOff():
       self.biggest_training_run[t_idx],
     )
     self.task_compute_to_labour_ratio_rnd[t_idx] = 1. / runtime_requirements_rnd
+
+  def _kappa_tokens(self, total_data):
+    """ Compute the marginal cost in FLOP/token based on current data stock
+    """
+    if total_data <= self.d_net:
+      return self.kappa_0
+    else:
+      return self.kappa_1 * ((total_data / self.d_net) ** self.gamma_data)
+
+  def _approx_pi_compute_data(self, t_idx):
+    """ Approximate the marginal return on data investment using the chain rule
+    """
+    if t_idx == 0:
+      return 0.0
+      
+    i = t_idx - 1
+
+    # 1) Compute-bound vs data-bound tasks using TOTAL data only
+    automatable_from_compute_goods = np.sum(self.automation_training_flops_goods < self.biggest_training_run[i])
+    
+    automatable_from_data_goods = np.searchsorted(self.cum_data_requirements_goods, self.data_total[i], side='right')
+ 
+    AT_now = min(automatable_from_compute_goods, automatable_from_data_goods)
+    if AT_now <= 0:
+      return 0.0
+
+    # If compute binds, data has no marginal value
+    if automatable_from_compute_goods <= automatable_from_data_goods:
+      return 0.0
+
+    # Get the marginal total data requirement for the next task
+    if AT_now < len(self.data_requirements_goods):
+      sigma_bind = self.data_requirements_goods[min(AT_now, len(self.data_requirements_goods)-1)]
+    else:
+      return 0.0
+      
+    if sigma_bind <= 0:
+      return 0.0
+
+    # 2) Local finite-difference: output with AT and AT+1 at previous budgets
+    L_budget = max(1e-12, self.labour_goods[i])
+    C_budget = max(1e-12, self.compute_goods[i])
+    eta = self.task_compute_to_labour_ratio_goods[i]
+    AT_plus = min(AT_now + 1, len(self.labour_task_weights_goods))
+
+    # Current allocation
+    L_in, C_in = SimulateTakeOff.solve_allocation(
+      L_budget, C_budget, self.labour_task_weights_goods,
+      self.labour_substitution_goods, eta, AT_now)
+    task_in = L_in + eta * C_in
+    Y = SimulateTakeOff.nested_ces_production_function(
+      self.capital_goods[i], task_in,
+      self.capital_task_weights_goods, self.labour_task_weights_goods,
+      self.capital_substitution_goods, self.labour_substitution_goods,
+      self.tfp_goods[i])
+
+    # AT+1 allocation
+    L_in2, C_in2 = SimulateTakeOff.solve_allocation(
+      L_budget, C_budget, self.labour_task_weights_goods,
+      self.labour_substitution_goods, eta, AT_plus)
+    task_in2 = L_in2 + eta * C_in2
+    Y2 = SimulateTakeOff.nested_ces_production_function(
+      self.capital_goods[i], task_in2,
+      self.capital_task_weights_goods, self.labour_task_weights_goods,
+      self.capital_substitution_goods, self.labour_substitution_goods,
+      self.tfp_goods[i])
+
+    dGWP_dAT = (Y2 - Y) * self.output_to_gwp_factor
+    if dGWP_dAT <= 0:
+      return 0.0
+
+    # 3) Chain rule to per-FLOP payoff
+    # If we still have web data capacity, treat marginal token as web (no compute cost)
+    if self.data_web[i] < self.d_net:
+      kappa = 0.0
+    else:
+      # Otherwise, marginal tokens are synthetic; cost depends on synthetic stock
+      kappa = self._kappa_tokens(self.data_synthetic[i])
+      
+    if not np.isfinite(kappa) or kappa < 0:
+      return 0.0
+
+    pi_raw = dGWP_dAT * (1.0 / sigma_bind) * (1.0 / kappa) if kappa > 0 else 0.0
+
+    # 4) Dimensionless normalization (elasticity-like)
+    G = max(self.gwp[i], 1e-12)
+    Cused = max(self.compute[i], 1e-12)
+    pi_hat = pi_raw * (Cused / G)
+
+    return float(max(pi_hat, 0.0))
 
   @staticmethod
   def compute_runtime_requirements(runtime_training_tradeoff, automation_training_flops, automation_runtime_flops, biggest_training_run):
@@ -1484,7 +1679,7 @@ class SimulateTakeOff():
       for name in [
           'frac_capital_goods','frac_capital_hardware_rnd',
           'frac_labour_goods','frac_labour_hardware_rnd','frac_labour_software_rnd',
-          'frac_compute_goods','frac_compute_hardware_rnd','frac_compute_software_rnd','frac_compute_training',
+          'frac_compute_goods','frac_compute_hardware_rnd','frac_compute_software_rnd','frac_compute_training','frac_compute_data',
           'frac_gwp_compute']:
         getattr(self, name)[t_idx] = getattr(self, name)[idx_prev]
       self.rampup[t_idx] = False
@@ -1525,11 +1720,15 @@ class SimulateTakeOff():
       pi_train = pi_compute_sw
       #pi_train *= getattr(self, 'training_payoff_scale', 1.0)
 
+    # Compute pi for data allocation (0 when data add-on disabled)
+    pi_data = self._approx_pi_compute_data(t_idx) if getattr(self, 'data_addon_enabled', True) else 0.0
+
     pi_compute = np.array([
       self.compute_share_goods[idx_prev],
       self.compute_share_hardware_rnd[idx_prev],
       pi_compute_sw,
       pi_train,
+      pi_data,
     ], dtype=float)
 
     # ---------------- 2. Previous allocation vectors -------------------
@@ -1549,6 +1748,7 @@ class SimulateTakeOff():
       self.frac_compute_hardware_rnd[idx_prev],
       self.frac_compute_software_rnd[idx_prev],
       self.frac_compute_training[idx_prev],
+      self.frac_compute_data[idx_prev] if getattr(self, 'data_addon_enabled', True) else 0.0,
     ], dtype=float)
 
     # ---------------- 2.1  ROI-based cooldown trigger (year-on-year) -------------------
@@ -1624,9 +1824,10 @@ class SimulateTakeOff():
 
     # ---------------- 3. RK-4 update -----------------------------------
     dt = self.t_step
-    F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_hardware', 0.1), dt)
-    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 0.1),  dt)
-    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 0.3), dt)
+    clip = getattr(self, 'pi_clip', 5.0)
+    F_cap_new = SimulateTakeOff.replicator_step(F_cap_prev, pi_capital, getattr(self, 'kappa_hardware', 0.1), dt, clip)
+    F_lab_new = SimulateTakeOff.replicator_step(F_lab_prev, pi_labour,  getattr(self, 'kappa_labour', 0.1),  dt, clip)
+    F_cmp_new = SimulateTakeOff.replicator_step(F_cmp_prev, pi_compute, getattr(self, 'kappa_compute', 0.3), dt, clip)
 
     # ------------------------------------------------------------------
     # Enforce per-use ceilings (legacy constraints) on the new vectors
@@ -1685,6 +1886,7 @@ class SimulateTakeOff():
         self.frac_compute_hardware_rnd_ceiling,
         self.frac_compute_software_rnd_ceiling,
         self.frac_compute_training_ceiling,
+        self.frac_compute_data_ceiling if getattr(self, 'data_addon_enabled', True) else 0.0,
       ], dtype=float)
 
     # Apply the caps
@@ -1707,6 +1909,7 @@ class SimulateTakeOff():
     self.frac_compute_hardware_rnd[t_idx] = F_cmp_new[1]
     self.frac_compute_software_rnd[t_idx] = F_cmp_new[2]
     self.frac_compute_training[t_idx]     = F_cmp_new[3]
+    self.frac_compute_data[t_idx]         = (F_cmp_new[4] if getattr(self, 'data_addon_enabled', True) else 0.0)
 
     # GWP-vs-compute split kept constant for now
     self.frac_gwp_compute[t_idx] = self.frac_gwp_compute[idx_prev]
@@ -1768,6 +1971,30 @@ class SimulateTakeOff():
     # Track money spent training
     self.money_spent_training[t_idx] = \
       self.compute[t_idx] * self.frac_compute_training[t_idx] / (self.software[t_idx] * buyable_hardware_performance)
+
+    # Update data stocks
+    if getattr(self, 'data_addon_enabled', True):
+      self.compute_data[t_idx] = self.compute[t_idx] * self.frac_compute_data[t_idx]
+      
+      # Web data intake (bandwidth limited)
+      if self.data_web[t_idx-1] < self.d_net:
+        web_intake = min(self.lambda_net * self.t_step, self.d_net - self.data_web[t_idx-1])
+      else:
+        web_intake = 0.0
+      self.data_web[t_idx] = self.data_web[t_idx-1] + web_intake
+      
+      # Synthetic data production
+      kappa_current = self._kappa_tokens(self.data_synthetic[t_idx-1])
+      synthetic_production = self.compute_data[t_idx] / kappa_current
+      self.data_synthetic[t_idx] = self.data_synthetic[t_idx-1] + synthetic_production * self.t_step
+      
+      # Total data stock
+      self.data_total[t_idx] = self.data_web[t_idx] + self.data_synthetic[t_idx]
+    else:
+      self.compute_data[t_idx] = 0.0
+      self.data_web[t_idx] = 0.0
+      self.data_synthetic[t_idx] = 0.0
+      self.data_total[t_idx] = 0.0
 
   ###########################################################################
 
@@ -2572,7 +2799,7 @@ class SimulateTakeOff():
     raise ValueError(f"Unsupported type for time-series parameter: {type(param)}")
 
   @staticmethod
-  def replicator_step(F_prev, pi, kappa, dt):
+  def replicator_step(F_prev, pi, kappa, dt, pi_clip=None):
     """Runge–Kutta-4 step for the replicator ODE.
 
     Parameters
@@ -2598,6 +2825,11 @@ class SimulateTakeOff():
     F_prev = np.asarray(F_prev, dtype=float)
     pi     = np.asarray(pi,     dtype=float)
 
+    if pi_clip is not None:
+      # Clip payoff deviations to prevent extreme flows
+      mean_pi = float(np.dot(F_prev, pi))
+      pi = np.clip(pi, mean_pi - pi_clip, mean_pi + pi_clip)
+
     def _dFdt(F):
       bar_pi = np.dot(F, pi)
       return kappa * (pi - bar_pi) * F
@@ -2611,9 +2843,13 @@ class SimulateTakeOff():
 
     # Numerical clean-up: keep inside simplex and avoid exact zeros
     F_new = np.clip(F_new, 0.0, None)
+    s = F_new.sum()
+    if not np.isfinite(s) or s <= 0:
+      # Fallback to previous vector to avoid NaNs
+      F_new = np.clip(F_prev, 0.0, None)
+      s = F_new.sum()
     eps = 1e-12
-    F_new += eps
-    F_new /= F_new.sum()
+    F_new = (F_new + eps) / (s + eps * F_new.size)
     return F_new
 
   # -------------------------------------------------------------------------
