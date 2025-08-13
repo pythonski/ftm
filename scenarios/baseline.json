@@ -97,5 +97,7 @@
     "initial_frac_compute_data": 1e-4,
     "frac_compute_data_ceiling": 0.02,
     "data_addon_enabled": true,
+    "extended_data_model": false,
+    "phi_xi": 0.1,
     "pi_clip": 10.0
 }

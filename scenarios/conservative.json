@@ -1,6 +1,6 @@
 {
   "title": "conservative",
-  "full_automation_requirements_training": 2e40,
+  "full_automation_requirements_training": 8e40,
   "flop_gap_training": 1e10,
   "goods_vs_rnd_requirements_training": 1,
   "full_automation_requirements_runtime": 1e20,
@@ -65,7 +65,7 @@
       "year": 2025,
       "ooms": 1,
       "software_multiplier": 1,
-      "enabled": true
+      "enabled": false
     }
   ],
   "unemployment_enabled": true,
@@ -103,5 +103,7 @@
     "initial_frac_compute_data": 1e-4,
     "frac_compute_data_ceiling": 0.02,
     "data_addon_enabled": true,
-    "pi_clip": 10.0
+    "pi_clip": 10.0,
+    "extended_data_model": false,
+    "phi_xi": 0.1
 }

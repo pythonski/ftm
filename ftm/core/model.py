@@ -209,6 +209,9 @@ class SimulateTakeOff():
       
       # Task-specific data requirements
       phi_lambda = 2.0,                      # Exponential phi parameter: φ(p) = (1 - e^{-λp}) / (1 - e^{-λ})
+      extended_data_model = False,           # If True, split total data σ(p) into web vs synthetic via φ(p)
+      phi_mode = 'power',                    # 'power': φ(p)=p^xi; 'exp': φ(p)=(1-e^{-λp})/(1-e^{-λ})
+      phi_xi = 1.0,                          # Exponent ξ>0 for φ(p)=p^ξ (when phi_mode='power')
       
       # Data allocation parameters
       initial_frac_compute_data = 0.001,     # Initial fraction of compute for data
@@ -511,6 +514,30 @@ class SimulateTakeOff():
     self.cum_data_requirements_goods = np.cumsum(self.data_requirements_goods)
     self.cum_data_requirements_rnd = np.cumsum(self.data_requirements_rnd)
     
+    # If enabled, split total requirements σ(p) into web vs synthetic using φ(p)
+    if getattr(self, 'extended_data_model', False):
+      p_goods = np.linspace(0.0, 1.0, len(self.data_requirements_goods))
+      p_rnd   = np.linspace(0.0, 1.0, len(self.data_requirements_rnd))
+      mode = getattr(self, 'phi_mode', 'power')
+      if mode == 'exp':
+        lam = getattr(self, 'phi_lambda', 2.0)
+        denom = (1.0 - np.exp(-lam)) if lam != 0 else 1.0
+        phi_g = (1.0 - np.exp(-lam * p_goods)) / denom
+        phi_r = (1.0 - np.exp(-lam * p_rnd)) / denom
+      else:
+        xi = max(1e-12, float(getattr(self, 'phi_xi', 1.0)))
+        phi_g = p_goods ** xi
+        phi_r = p_rnd ** xi
+      # Per-task requirements
+      self.data_requirements_goods_synth = phi_g * self.data_requirements_goods
+      self.data_requirements_goods_web   = (1.0 - phi_g) * self.data_requirements_goods
+      self.data_requirements_rnd_synth   = phi_r * self.data_requirements_rnd
+      self.data_requirements_rnd_web     = (1.0 - phi_r) * self.data_requirements_rnd
+      # Cumulative Σ_S(p), Σ_W(p)
+      self.cum_data_requirements_goods_synth = np.cumsum(self.data_requirements_goods_synth)
+      self.cum_data_requirements_goods_web   = np.cumsum(self.data_requirements_goods_web)
+      self.cum_data_requirements_rnd_synth   = np.cumsum(self.data_requirements_rnd_synth)
+      self.cum_data_requirements_rnd_web     = np.cumsum(self.data_requirements_rnd_web)
 
   ##############################################################################
 
@@ -999,8 +1026,17 @@ class SimulateTakeOff():
     
     if getattr(self, 'data_addon_enabled', True):
       # Update index of automatable tasks from total data constraints (no web/synthetic split)
-      automatable_from_data_goods = np.searchsorted(self.cum_data_requirements_goods, self.data_total[t_idx], side='right')
-      automatable_from_data_rnd = np.searchsorted(self.cum_data_requirements_rnd, self.data_total[t_idx], side='right')
+      if getattr(self, 'extended_data_model', False):
+        # Enforce Σ_W(p) ≤ D_W and Σ_S(p) ≤ D_S separately
+        idx_w_g = np.searchsorted(self.cum_data_requirements_goods_web,   self.data_web[t_idx],       side='right')
+        idx_s_g = np.searchsorted(self.cum_data_requirements_goods_synth, self.data_synthetic[t_idx], side='right')
+        automatable_from_data_goods = min(idx_w_g, idx_s_g)
+        idx_w_r = np.searchsorted(self.cum_data_requirements_rnd_web,     self.data_web[t_idx],       side='right')
+        idx_s_r = np.searchsorted(self.cum_data_requirements_rnd_synth,   self.data_synthetic[t_idx], side='right')
+        automatable_from_data_rnd = min(idx_w_r, idx_s_r)
+      else:
+        automatable_from_data_goods = np.searchsorted(self.cum_data_requirements_goods, self.data_total[t_idx], side='right')
+        automatable_from_data_rnd = np.searchsorted(self.cum_data_requirements_rnd, self.data_total[t_idx], side='right')
       
       # Binding constraint is the minimum of compute and data constraints
       self.automatable_tasks_goods_no_tradeoff[t_idx] = min(automatable_from_compute_goods, automatable_from_data_goods)
@@ -1030,8 +1066,18 @@ class SimulateTakeOff():
       )
       
     if getattr(self, 'data_addon_enabled', True):
-      self.automatable_tasks_goods[t_idx] = min(automatable_from_compute_goods_tradeoff, automatable_from_data_goods)
-      self.automatable_tasks_rnd[t_idx] = min(automatable_from_compute_rnd_tradeoff, automatable_from_data_rnd)
+      if getattr(self, 'extended_data_model', False):
+        idx_w_g = np.searchsorted(self.cum_data_requirements_goods_web,   self.data_web[t_idx],       side='right')
+        idx_s_g = np.searchsorted(self.cum_data_requirements_goods_synth, self.data_synthetic[t_idx], side='right')
+        automatable_from_data_goods = min(idx_w_g, idx_s_g)
+        idx_w_r = np.searchsorted(self.cum_data_requirements_rnd_web,     self.data_web[t_idx],       side='right')
+        idx_s_r = np.searchsorted(self.cum_data_requirements_rnd_synth,   self.data_synthetic[t_idx], side='right')
+        automatable_from_data_rnd = min(idx_w_r, idx_s_r)
+        self.automatable_tasks_goods[t_idx] = min(automatable_from_compute_goods_tradeoff, automatable_from_data_goods)
+        self.automatable_tasks_rnd[t_idx]  = min(automatable_from_compute_rnd_tradeoff,    automatable_from_data_rnd)
+      else:
+        self.automatable_tasks_goods[t_idx] = min(automatable_from_compute_goods_tradeoff, automatable_from_data_goods)
+        self.automatable_tasks_rnd[t_idx] = min(automatable_from_compute_rnd_tradeoff, automatable_from_data_rnd)
     else:
       self.automatable_tasks_goods[t_idx] = automatable_from_compute_goods_tradeoff
       self.automatable_tasks_rnd[t_idx] = automatable_from_compute_rnd_tradeoff
@@ -1094,7 +1140,12 @@ class SimulateTakeOff():
     # 1) Compute-bound vs data-bound tasks using TOTAL data only
     automatable_from_compute_goods = np.sum(self.automation_training_flops_goods < self.biggest_training_run[i])
     
-    automatable_from_data_goods = np.searchsorted(self.cum_data_requirements_goods, self.data_total[i], side='right')
+    if getattr(self, 'extended_data_model', False):
+      idx_w = np.searchsorted(self.cum_data_requirements_goods_web,   self.data_web[i],       side='right')
+      idx_s = np.searchsorted(self.cum_data_requirements_goods_synth, self.data_synthetic[i], side='right')
+      automatable_from_data_goods = min(idx_w, idx_s)
+    else:
+      automatable_from_data_goods = np.searchsorted(self.cum_data_requirements_goods, self.data_total[i], side='right')
  
     AT_now = min(automatable_from_compute_goods, automatable_from_data_goods)
     if AT_now <= 0:
@@ -1147,7 +1198,7 @@ class SimulateTakeOff():
 
     # 3) Chain rule to per-FLOP payoff
     # If we still have web data capacity, treat marginal token as web (no compute cost)
-    if self.data_web[i] < self.d_net:
+    if (not getattr(self, 'extended_data_model', False)) and (self.data_web[i] < self.d_net):
       kappa = 0.0
     else:
       # Otherwise, marginal tokens are synthetic; cost depends on synthetic stock
@@ -1160,7 +1211,10 @@ class SimulateTakeOff():
 
     # 4) Dimensionless normalization (elasticity-like)
     G = max(self.gwp[i], 1e-12)
-    Cused = max(self.compute[i], 1e-12)
+    if getattr(self, 'extended_data_model', False):
+      Cused = max(self.compute_data[i], 1e-12)
+    else:
+      Cused = max(self.compute[i], 1e-12)
     pi_hat = pi_raw * (Cused / G)
 
     return float(max(pi_hat, 0.0))
