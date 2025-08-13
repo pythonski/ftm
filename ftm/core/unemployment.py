@@ -25,6 +25,18 @@ def _logistic(x: float, k: float, x0: float) -> float:
     return 1.0 / (1.0 + np.exp(-k * (x - x0)))
 
 
+def _softplus(x: np.ndarray, a: float) -> np.ndarray:
+	"""Smooth positive-part operator a*log(1+exp(x/a)).
+	Numerically-stable implementation using the identity:
+	softplus(y) = log1p(exp(-|y|)) + max(y, 0), with y = x/a.
+	When a<=0, falls back to max(0, x) elementwise.
+	"""
+	if a <= 0:
+		return np.maximum(0.0, x)
+	y = x / max(a, 1e-18)
+	return a * (np.log1p(np.exp(-np.abs(y))) + np.maximum(y, 0.0))
+
+
 @dataclass
 class VacancyMatchingParams:
     """Container for all the behavioural parameters of the vacancy-matching labour market.
@@ -38,6 +50,7 @@ class VacancyMatchingParams:
     # Displacement S-curve  -------------------------------------------------
     logistic_k: float = 150.0  # Steepness – larger → sharper transition
     logistic_p: float = 0.00   # Horizontal shift (mid-point)
+    disp_smoothing_alpha: float = 1.0  # EMA smoothing for Δa (1.0 = no smoothing)
 
     # Immediate redeployment -----------------------------------------------
     immediate_reemployment_frac: float = 0.20  # Fraction of displaced workers re-hired instantly
@@ -103,24 +116,45 @@ class VacancyMatchingLabourMarket:
         p = self.params
 
         # 1) Determine how many of the freed workers are displaced ----------
-        disp_frac = _logistic(delta_auto, p.logistic_k, p.logistic_p)
-        displaced = disp_frac * freed_total
-        redeployed = p.immediate_reemployment_frac * displaced
+        # Optionally smooth Δa_t with an EMA to reduce pulses
+        alpha = max(0.0, min(1.0, getattr(p, 'disp_smoothing_alpha', 1.0)))
+        if not hasattr(self, '_ema_delta_a'):
+            self._ema_delta_a = delta_auto
+        self._ema_delta_a = alpha * delta_auto + (1.0 - alpha) * self._ema_delta_a
+        disp_frac = _logistic(self._ema_delta_a, p.logistic_k, p.logistic_p)
+        # Net displaced after immediate redeployment (treat as a flow per year)
+        displaced_flow = (1.0 - p.immediate_reemployment_frac) * disp_frac * freed_total
 
-        # 2) Matching function → hires ------------------------------------
-        hires = p.m * (self.U ** p.alpha) * (max(self.V, 0.0) ** (1.0 - p.alpha))
+        # 2) Matching function → hires (flow per year) ---------------------
+        hires_flow = p.m * (self.U ** p.alpha) * (max(self.V, 0.0) ** (1.0 - p.alpha))
 
-        # 3) Update unemployment stock -------------------------------------
-        self.U = max(0.0, self.U - hires + (displaced - redeployed))
+        # 3) Update unemployment stock with Δt scaling ----------------------
+        dt = self.dt
+        self.U = max(0.0, self.U + dt * (displaced_flow - hires_flow))
 
-        # 4) Vacancy posting process (forward Euler) -----------------------
-        dV_dt = p.zeta_V * current_gwp - p.delta_V * self.V
-        self.V = max(0.0, self.V + self.dt * dV_dt)
+        # Keep diagnostics compatible
+        displaced_net = dt * displaced_flow
+        redeployed = dt * (p.immediate_reemployment_frac * disp_frac * freed_total)
+        hires = dt * hires_flow
+
+        # 4) Vacancy posting process (RK4 integration) ---------------------
+        def f(V):
+            # Optional cap to avoid explosive vacancy growth when Y spikes
+            zeta_eff = min(p.zeta_V, 1e-6 + p.zeta_V)  # no-op cap placeholder; tune if needed
+            return zeta_eff * current_gwp - p.delta_V * V
+        dt = self.dt
+        V0 = self.V
+        k1 = f(V0)
+        k2 = f(V0 + 0.5 * dt * k1)
+        k3 = f(V0 + 0.5 * dt * k2)
+        k4 = f(V0 + dt * k3)
+        V_new = V0 + (dt / 6.0) * (k1 + 2*k2 + 2*k3 + k4)
+        self.V = max(0.0, V_new)
 
         return {
             "freed_total": freed_total,
             "disp_frac": disp_frac,
-            "displaced": displaced,
+            "displaced": displaced_net,
             "redeployed": redeployed,
             "hires": hires,
             "U": self.U,
@@ -132,16 +166,18 @@ class VacancyMatchingLabourMarket:
 # Helper utilities
 # ------------------------------------------------------------------
 
-def _sector_freed(prev: np.ndarray, curr: np.ndarray) -> float:
-    """Vectorised helper: labour freed in a single sector for one step."""
-    # Positive values → labour no longer required; negative values ignored.
-    delta = np.maximum(0.0, prev - curr)
-    return float(delta.sum())
+def _sector_freed(prev: np.ndarray, curr: np.ndarray, a: float) -> float:
+    """Vectorised helper: labour freed in a single sector for one step.
+    Uses softplus with smoothness *a*; when *a*<=0, reverts to positive part.
+    """
+    delta = prev - curr
+    return float(_softplus(delta, a).sum())
 
 
 def compute_freed_labour_by_sector(
     prev_state: Dict[str, np.ndarray],
     curr_state: Dict[str, np.ndarray],
+    a: float = 0.0,
 ) -> Tuple[Dict[str, float], float]:
     """Compute freed labour for all sectors between two consecutive steps.
 
@@ -149,22 +185,24 @@ def compute_freed_labour_by_sector(
     ``'S'`` and ``'T'`` to *task-level* labour-input vectors **including** the
     dummy *compute* task at index 0.
 
+    Parameters
+    ----------
+    prev_state, curr_state : dict
+        Maps sector → task-level labour vectors (including index 0 dummy task).
+    a : float
+        Softplus smoothness; when 0, uses a hard positive-part max(0, x).
+
     Returns
     -------
     Tuple[Dict[str, float], float]
-        A pair *(freed_by_sector, freed_total)* where
-
-        * ``freed_by_sector`` : dict
-          per-sector freed labour counts.
-        * ``freed_total`` : float
-          Economy-wide freed labour.
+        A pair *(freed_by_sector, freed_total)*.
     """
     freed_by_sec: Dict[str, float] = {}
 
     total = 0.0
     for s in ("G", "H", "S", "T"):
         if s in prev_state and s in curr_state:
-            freed = _sector_freed(prev_state[s], curr_state[s])
+            freed = _sector_freed(prev_state[s], curr_state[s], a)
         else:
             freed = 0.0
         freed_by_sec[s] = freed
@@ -177,7 +215,7 @@ def compute_freed_labour_by_sector(
 # Integration helpers (optional)
 # ------------------------------------------------------------------
 
-def second_pass_reallocate(model, lm: VacancyMatchingLabourMarket, t_idx: int) -> None:
+def second_pass_reallocate(model, lm, t_idx: int) -> None:
     """Perform a *second-pass* allocation after updating unemployment.
 
     This helper mutates the *model* in-place and should be called **after** the
@@ -208,8 +246,19 @@ def second_pass_reallocate(model, lm: VacancyMatchingLabourMarket, t_idx: int) -
         return
 
     # 1) Shrink total labour by the unemployment stock -----------------------
-    L_effective = max(0.0, model.labour[t_idx] - lm.U)
-    print(f"[second-pass] t={model.index_to_time(t_idx):.2f} year | U={lm.U:.2e} | L_total: {model.labour[t_idx]:.2e} → {L_effective:.2e}")
+    # Get unemployment from the appropriate attribute (depends on model type)
+    if hasattr(lm, 'U'):
+        # Vacancy matching model
+        U = lm.U
+    elif hasattr(lm, 'unemployed_labour'):
+        # Legacy unemployment model
+        U = lm.unemployed_labour
+    else:
+        print("[second-pass] Warning: Could not find unemployment stock, skipping second pass")
+        return
+        
+    L_effective = max(0.0, model.labour[t_idx] - U)
+    print(f"[second-pass] t={model.index_to_time(t_idx):.2f} year | U={U:.2e} | L_total: {model.labour[t_idx]:.2e} → {L_effective:.2e}")
     model.labour[t_idx] = L_effective
 
     # 2) Propagate the change to sub-budgets used inside production ----------

@@ -107,14 +107,26 @@ class LegacyUnemploymentModel:
         """
         p = self.params
         
+        # Track labour-force growth as unemployed inflow -----------------------
+        if not hasattr(self, '_last_labour_observed'):
+            self._last_labour_observed = current_labour
+        labour_growth_inflow = max(0.0, current_labour - self._last_labour_observed)
+        self._last_labour_observed = current_labour
+        
         # 1. Determine how many of the freed workers are displaced
-        displacement_frac = _logistic_displacement(delta_auto, p.displacement_k, p.displacement_mid)
+        # Combine automation progress and compute-driven freeing of labour
+        freed_share = 0.0 if current_labour <= 0.0 else min(1.0, max(0.0, freed_total / current_labour))
+        f_auto = _logistic_displacement(delta_auto, p.displacement_k, p.displacement_mid)
+        f_backlog = _logistic_displacement(freed_share, p.displacement_k, p.displacement_mid)
+        displacement_frac = 1.0 - (1.0 - f_auto) * (1.0 - f_backlog)
         displaced = displacement_frac * freed_total
         
-        # 2. Calculate immediate redeployment
-        redeployed = p.redeployment_rate * displaced
+        # 2. Calculate immediate redeployment (disabled at full automation) ----
+        full_auto = automation_fraction >= 0.9999
+        redeployment_rate_eff = 0.0 if full_auto else p.redeployment_rate
+        redeployed = redeployment_rate_eff * displaced
         
-        # 3. Calculate job finding for previously unemployed workers
+        # 3. Calculate job finding for previously unemployed workers -----------
         # Base hazard
         hazard = p.job_finding_base_rate + p.job_finding_gwp_sensitivity * gwp_growth
         hazard = max(0.0, min(1.0, hazard))
@@ -123,10 +135,16 @@ class LegacyUnemploymentModel:
         scaling = (1.0 - automation_fraction) ** p.job_finding_auto_exponent
         hazard *= scaling
         
-        hires_from_unemployed = self.unemployed_labour * hazard
+        # At full automation, no human re-employment
+        if full_auto:
+            hazard = 0.0
         
-        # 4. Update unemployment stock
-        new_unemployed = max(0.0, self.unemployed_labour - hires_from_unemployed) + (displaced - redeployed)
+        # Add labour growth to the unemployed pool before hires this step
+        unemployed_base = self.unemployed_labour + labour_growth_inflow
+        hires_from_unemployed = unemployed_base * hazard
+        
+        # 4. Update unemployment stock ----------------------------------------
+        new_unemployed = max(0.0, unemployed_base - hires_from_unemployed) + (displaced - redeployed)
         self.unemployed_labour = new_unemployed
         self.U = self.unemployed_labour  # Update compatibility alias
         

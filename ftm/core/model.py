@@ -232,6 +232,11 @@ class SimulateTakeOff():
       unemployment_params: dict = None,
       unemployment_type: str = 'vacancy_matching',  # 'vacancy_matching' or 'legacy'
       unemployment_params_legacy: dict = None,
+
+      # --- NEW: employment adjustment cost parameters ---
+      freed_softplus_a: float = 0.0,
+      chi_F: float = 0.0,
+      chi_D: float = 0.0,
       ):
 
     if t_start is None: t_start = get_option('t_start', 2022)
@@ -552,6 +557,15 @@ class SimulateTakeOff():
     self.create_simulation_state_automation()
     self.create_simulation_state_production()
 
+    # Freed labour diagnostics
+    self.state_def.freed_total = self.state_var()
+    self.state_def.freed_G = self.state_var()
+    self.state_def.freed_H = self.state_var()
+    self.state_def.freed_S = self.state_var()
+    self.state_def.freed_T = self.state_var()
+    # Displacement fraction (from labour market step)
+    self.state_def.disp_frac = self.state_var()
+
     self.process_state()
 
   def create_simulation_state_investment(self):
@@ -782,7 +796,13 @@ class SimulateTakeOff():
               'T': np.zeros_like(self.labour_task_input_goods[t_idx]), # No labour in training
             }
 
-            _, freed_total = compute_freed_labour_by_sector(prev_labour_state, curr_labour_state)
+            freed_by_sec, freed_total = compute_freed_labour_by_sector(prev_labour_state, curr_labour_state, getattr(self, 'freed_softplus_a', 0.0))
+            # Store freed labour diagnostics for this step
+            self.freed_total[t_idx] = freed_total
+            self.freed_G[t_idx] = freed_by_sec.get('G', 0.0)
+            self.freed_H[t_idx] = freed_by_sec.get('H', 0.0)
+            self.freed_S[t_idx] = freed_by_sec.get('S', 0.0)
+            self.freed_T[t_idx] = freed_by_sec.get('T', 0.0)
 
             # 2. Compute change in automation %
             delta_auto = self.frac_automatable_tasks[t_idx] - self.frac_automatable_tasks[t_idx-1]
@@ -791,16 +811,32 @@ class SimulateTakeOff():
             if self.unemployment_type == 'legacy':
               # Calculate GWP growth for legacy model
               gwp_growth = (self.gwp[t_idx] / self.gwp[t_idx-1] - 1.0) if self.gwp[t_idx-1] > 0 else 0.0
-              automation_fraction = self.frac_automatable_tasks[t_idx]
+              automation_fraction_eff = max(
+                float(self.frac_automatable_tasks[t_idx]),
+                float(0.5 * (self.frac_tasks_automated_goods[t_idx] + self.frac_tasks_automated_rnd[t_idx]))
+              )
+              # If both goods and R&D frontiers are fully automatable, treat as full automation
+              try:
+                if (
+                  int(self.automatable_tasks_goods[t_idx]) >= int(self.n_labour_tasks_goods) + 1 and
+                  int(self.automatable_tasks_rnd[t_idx])  >= int(self.n_labour_tasks_rnd)  + 1
+                ):
+                  automation_fraction_eff = 1.0
+              except Exception:
+                pass
               
               lm_stats = self.labour_market.step(
                 freed_total, delta_auto, self.gwp[t_idx], 
-                self.labour[t_idx], gwp_growth, automation_fraction
+                self.labour[t_idx], gwp_growth, automation_fraction_eff
               )
               
               # Store legacy unemployment state variables
               self.U[t_idx] = lm_stats['unemployed_labour']
               self.V[t_idx] = 0.0  # Legacy model doesn't track vacancies
+              try:
+                self.disp_frac[t_idx] = lm_stats.get('displacement_frac', lm_stats.get('disp_frac', 0.0))
+              except Exception:
+                pass
               
               # Re-run production with reduced labour supply (second pass)
               second_pass_reallocate(self, self.labour_market, t_idx)
@@ -812,9 +848,49 @@ class SimulateTakeOff():
               # Store market state variables
               self.U[t_idx] = lm_stats['U']
               self.V[t_idx] = lm_stats['V']
+              # Store displacement fraction for payoff adjustments
+              try:
+                self.disp_frac[t_idx] = lm_stats.get('disp_frac', 0.0)
+              except Exception:
+                pass
 
               # Re-run production with reduced labour supply (second pass)
               second_pass_reallocate(self, self.labour_market, t_idx)
+
+            # At full automation, prevent labour force from growing beyond employed workers
+            if self.unemployment_type == 'legacy':
+              try:
+                automation_fraction_eff = max(
+                  float(self.frac_automatable_tasks[t_idx]),
+                  float(0.5 * (self.frac_tasks_automated_goods[t_idx] + self.frac_tasks_automated_rnd[t_idx]))
+                )
+                # If both goods and R&D frontiers are fully automatable, treat as full automation
+                if (
+                  int(self.automatable_tasks_goods[t_idx]) >= int(self.n_labour_tasks_goods) + 1 and
+                  int(self.automatable_tasks_rnd[t_idx])  >= int(self.n_labour_tasks_rnd)  + 1
+                ):
+                  automation_fraction_eff = 1.0
+                
+                if automation_fraction_eff >= 0.9999:
+                  # Full automation: cap labour force at employed level for next step
+                  employed_now = max(0.0, self.labour[t_idx] - self.U[t_idx])
+                  # Set a flag to use this constrained labour next step
+                  if not hasattr(self, '_labour_constraint_next'):
+                    self._labour_constraint_next = {}
+                  self._labour_constraint_next[t_idx + 1] = employed_now
+                  
+                  if isinstance(getattr(self, 'title', None), str) and self.title.lower() == 'aggressive':
+                    print(f"[constraint] t={self.index_to_time(t_idx):.2f} | FULL AUTO: L_next will be {employed_now:.2e}")
+                    
+              except Exception as e:
+                if isinstance(getattr(self, 'title', None), str) and self.title.lower() == 'aggressive':
+                  print(f"[constraint] Exception: {e}")
+
+            # Print share of current workforce still employed (aggressive scenario)
+            if isinstance(getattr(self, 'title', None), str) and self.title.lower() == 'aggressive':
+              workforce_total = self.labour[t_idx] + self.U[t_idx]
+              employed_pct = 0.0 if workforce_total <= 0 else 100.0 * self.labour[t_idx] / workforce_total
+              print(f"[aggressive] t={self.index_to_time(t_idx):.2f} | employed: {employed_pct:.2f}% of current workforce")
 
           elif self.unemployment_enabled:
             # On the first step, just initialise the state
@@ -1761,6 +1837,31 @@ class SimulateTakeOff():
       self.labour_share_software_rnd[idx_prev],
     ], dtype=float)
 
+    # Adjustment cost gradients (approx, using previous-step task inputs)
+    # dF_tot/dL ≈ -I[ΔL<0] or smoothed via softplus' derivative; here we
+    # approximate per-sector average marginal by proportion of tasks with reductions.
+    chi_F = getattr(self, 'chi_F', 0.0)
+    chi_D = getattr(self, 'chi_D', 0.0)
+    a_smooth = getattr(self, 'freed_softplus_a', 0.0)
+
+    if (chi_F > 0 or chi_D > 0) and idx_prev > 0:
+      # Compute sector-level penalties as a fraction of freed_total
+      eps = 1e-12
+      Ftot_prev = max(self.freed_total[idx_prev], 0.0)
+      share_G = (self.freed_G[idx_prev] / max(Ftot_prev, eps)) if Ftot_prev > 0 else 0.0
+      share_H = (self.freed_H[idx_prev] / max(Ftot_prev, eps)) if Ftot_prev > 0 else 0.0
+      share_S = (self.freed_S[idx_prev] / max(Ftot_prev, eps)) if Ftot_prev > 0 else 0.0
+      # Displacement share proxied by disp_frac used in LM last step if available
+      disp_frac = 0.0
+      try:
+        disp_frac = float(self.disp_frac[idx_prev])
+      except Exception:
+        disp_frac = 0.0
+      # Apply cost penalties to labour payoffs
+      pi_labour[0] -= (chi_F * share_G + chi_D * disp_frac * share_G)
+      pi_labour[1] -= (chi_F * share_H + chi_D * disp_frac * share_H)
+      pi_labour[2] -= (chi_F * share_S + chi_D * disp_frac * share_S)
+
     pi_compute_sw = self.compute_share_software_rnd[idx_prev] + self.experiment_share_software_rnd[idx_prev]
 
     if idx_prev >= 1:
@@ -2013,8 +2114,17 @@ class SimulateTakeOff():
     self.capital[t_idx] =\
       self.capital[t_idx-1] + capital_investment
 
-    self.labour[t_idx] =\
-      self.labour[t_idx-1] * np.exp(self.labour_growth * self.t_step)
+    # Check if labour force should be constrained (set by full automation in previous step)
+    if (hasattr(self, '_labour_constraint_next') and 
+        t_idx in self._labour_constraint_next):
+      self.labour[t_idx] = self._labour_constraint_next[t_idx]
+      if isinstance(getattr(self, 'title', None), str) and self.title.lower() == 'aggressive':
+        print(f"[labour-calc] t={self.index_to_time(t_idx):.2f} | CONSTRAINED: L={self.labour[t_idx]:.2e}")
+    else:
+      # Normal population growth
+      self.labour[t_idx] = self.labour[t_idx-1] * np.exp(self.labour_growth * self.t_step)
+      if isinstance(getattr(self, 'title', None), str) and self.title.lower() == 'aggressive':
+        print(f"[labour-calc] t={self.index_to_time(t_idx):.2f} | NORMAL GROWTH: L={self.labour[t_idx]:.2e}")
 
     # Total factor production
     self.tfp_goods[t_idx] = \
