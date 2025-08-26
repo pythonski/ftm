@@ -1,6 +1,6 @@
 {
-  "title": "central",
-  "freed_softplus_a": 0.0001,
+  "title": "Big AI",
+  "freed_sofplus_a": 0.0001,
   "chi_F": 0.01,
   "chi_D": 0.03,
   "full_automation_requirements_training": 4e36,
