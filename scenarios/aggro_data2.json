@@ -80,8 +80,7 @@
     "unemployment_params_legacy": {
         "redeployment_rate": 0.02,
         "job_finding_base_rate": 0.03,
-        "job_finding_gwp_sensitivity": 0.05,
-        "job_finding_auto_exponent": 2.5,
+        "scarring_lambda": 0.5,
         "displacement_k": 30,
         "displacement_mid": 0.03,
         "second_pass_enabled": false

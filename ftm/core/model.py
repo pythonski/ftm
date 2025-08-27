@@ -233,7 +233,7 @@ class SimulateTakeOff():
       unemployment_type: str = 'vacancy_matching',  # 'vacancy_matching' or 'legacy'
       unemployment_params_legacy: dict = None,
 
-      # --- NEW: employment adjustment cost parameters ---
+      # --- NEW: employment adjustment cost parameters (deprecated) ---
       freed_softplus_a: float = 0.0,
       chi_F: float = 0.0,
       chi_D: float = 0.0,
@@ -287,8 +287,9 @@ class SimulateTakeOff():
         else:
           # For legacy system, only use parameters that are valid for LegacyUnemploymentParams
           legacy_param_names = {
-            'redeployment_rate', 'job_finding_base_rate', 'job_finding_gwp_sensitivity',
-            'job_finding_auto_exponent', 'displacement_k', 'displacement_mid', 'second_pass_enabled'
+            'redeployment_rate', 'job_finding_base_rate', 'scarring_lambda',
+            'displacement_k', 'displacement_mid', 'second_pass_enabled',
+            'lambda_U'
           }
           legacy_params_dict = {k: v for k, v in unemployment_params.items() if k in legacy_param_names}
           legacy_params = LegacyUnemploymentParams(**legacy_params_dict)
@@ -1837,31 +1838,6 @@ class SimulateTakeOff():
       self.labour_share_software_rnd[idx_prev],
     ], dtype=float)
 
-    # Adjustment cost gradients (approx, using previous-step task inputs)
-    # dF_tot/dL ≈ -I[ΔL<0] or smoothed via softplus' derivative; here we
-    # approximate per-sector average marginal by proportion of tasks with reductions.
-    chi_F = getattr(self, 'chi_F', 0.0)
-    chi_D = getattr(self, 'chi_D', 0.0)
-    a_smooth = getattr(self, 'freed_softplus_a', 0.0)
-
-    if (chi_F > 0 or chi_D > 0) and idx_prev > 0:
-      # Compute sector-level penalties as a fraction of freed_total
-      eps = 1e-12
-      Ftot_prev = max(self.freed_total[idx_prev], 0.0)
-      share_G = (self.freed_G[idx_prev] / max(Ftot_prev, eps)) if Ftot_prev > 0 else 0.0
-      share_H = (self.freed_H[idx_prev] / max(Ftot_prev, eps)) if Ftot_prev > 0 else 0.0
-      share_S = (self.freed_S[idx_prev] / max(Ftot_prev, eps)) if Ftot_prev > 0 else 0.0
-      # Displacement share proxied by disp_frac used in LM last step if available
-      disp_frac = 0.0
-      try:
-        disp_frac = float(self.disp_frac[idx_prev])
-      except Exception:
-        disp_frac = 0.0
-      # Apply cost penalties to labour payoffs
-      pi_labour[0] -= (chi_F * share_G + chi_D * disp_frac * share_G)
-      pi_labour[1] -= (chi_F * share_H + chi_D * disp_frac * share_H)
-      pi_labour[2] -= (chi_F * share_S + chi_D * disp_frac * share_S)
-
     pi_compute_sw = self.compute_share_software_rnd[idx_prev] + self.experiment_share_software_rnd[idx_prev]
 
     if idx_prev >= 1:
@@ -1885,6 +1861,23 @@ class SimulateTakeOff():
       pi_train,
       pi_data,
     ], dtype=float)
+
+    # Unemployment objective penalty (legacy): subtract λ_U·u^2 from AI uses' payoffs
+    if self.unemployment_enabled and self.unemployment_type == 'legacy':
+      try:
+        U_prev = float(self.U[idx_prev])
+        L_prev = float(self.labour[idx_prev])
+        denom = max(U_prev + L_prev, 1e-12)
+        u_rate = 0.0 if denom <= 0 else max(0.0, min(1.0, U_prev / denom))
+        lamU = float(getattr(self.labour_market.params, 'lambda_U', 0.0))
+        penalty = lamU * (u_rate ** 2)
+        if penalty > 0:
+          # Penalise AI-oriented uses (indices ≥1)
+          pi_capital[1] -= penalty
+          pi_labour[1:] -= penalty
+          pi_compute[1:] -= penalty
+      except Exception:
+        pass
 
     # ---------------- 2. Previous allocation vectors -------------------
     F_cap_prev = np.array([

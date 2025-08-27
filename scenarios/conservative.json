@@ -1,8 +1,5 @@
 {
   "title": "Plateau",
-  "freed_softplus_a": 0.0001,
-  "chi_F": 0.01,
-  "chi_D": 0.03,
   "full_automation_requirements_training": 8e40,
   "flop_gap_training": 1e10,
   "goods_vs_rnd_requirements_training": 1,
@@ -86,11 +83,11 @@
     "unemployment_params_legacy": {
         "redeployment_rate": 0.02,
         "job_finding_base_rate": 0.03,
-        "job_finding_gwp_sensitivity": 0.05,
-        "job_finding_auto_exponent": 2.5,
+        "scarring_lambda": 0.5,
         "displacement_k": 30,
         "displacement_mid": 0.03,
-        "second_pass_enabled": false
+        "second_pass_enabled": false,
+        "lambda_U": 0.0
     },
     "chinchilla_a": 406.4,
     "chinchilla_b": 410.7,

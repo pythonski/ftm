@@ -40,16 +40,18 @@ class LegacyUnemploymentParams:
     # Redeployment parameters
     redeployment_rate: float = 0.5  # Fraction of displaced workers that can be redeployed immediately
     
-    # Job finding parameters
-    job_finding_base_rate: float = 0.1  # Baseline yearly hazard that an unemployed worker finds a job
-    job_finding_gwp_sensitivity: float = 0.0  # Sensitivity of job-finding to GWP growth
-    job_finding_auto_exponent: float = 2.0  # Exponent for scaling job-finding by automation fraction
+    # Job finding parameters (scarring form)
+    job_finding_base_rate: float = 0.1  # Baseline yearly hazard h0 that an unemployed worker finds a job
+    scarring_lambda: float = 0.3        # Exponential scarring coefficient λ in h = h0·e^{-λ·d}
     
-    # Displacement function parameters
-    displacement_k: float = 10  # Steepness of the logistic displacement curve
-    displacement_mid: float = 0.05  # Midpoint of the displacement curve
+    # Displacement function parameters (single S-curve on Δ automation)
+    displacement_k: float = 10   # Steepness of the logistic displacement curve
+    displacement_mid: float = 0.05  # Midpoint of the logistic curve
     # Second pass toggle (for compatibility with second_pass_reallocate)
     second_pass_enabled: bool = True  # Whether to perform second-pass reallocation
+    
+    # Convex unemployment penalty weight in the objective (applied as λ_U·u^2)
+    lambda_U: float = 0.0
 
 
 class LegacyUnemploymentModel:
@@ -71,6 +73,8 @@ class LegacyUnemploymentModel:
         self.labour_available: float = 0.0
         # For compatibility with second_pass_reallocate (expects lm.U)
         self.U: float = 0.0
+        # Track average unemployment duration (years) for scarring
+        self._avg_duration: float = 0.0
     
     def step(
         self,
@@ -96,7 +100,7 @@ class LegacyUnemploymentModel:
         current_labour : float
             Total labour force at time t.
         gwp_growth : float
-            Current GWP growth rate.
+            Current GWP growth rate (unused in scarring variant).
         automation_fraction : float
             Current fraction of tasks that are automated.
         
@@ -106,6 +110,7 @@ class LegacyUnemploymentModel:
             A dictionary with diagnostic statistics for the current step.
         """
         p = self.params
+        dt = self.dt
         
         # Track labour-force growth as unemployed inflow -----------------------
         if not hasattr(self, '_last_labour_observed'):
@@ -113,45 +118,45 @@ class LegacyUnemploymentModel:
         labour_growth_inflow = max(0.0, current_labour - self._last_labour_observed)
         self._last_labour_observed = current_labour
         
-        # 1. Determine how many of the freed workers are displaced
-        # Combine automation progress and compute-driven freeing of labour
-        freed_share = 0.0 if current_labour <= 0.0 else min(1.0, max(0.0, freed_total / current_labour))
-        f_auto = _logistic_displacement(delta_auto, p.displacement_k, p.displacement_mid)
-        f_backlog = _logistic_displacement(freed_share, p.displacement_k, p.displacement_mid)
-        displacement_frac = 1.0 - (1.0 - f_auto) * (1.0 - f_backlog)
+        # 1) Displacement: single S-curve on Δ automation ---------------------
+        displacement_frac = 1.0 / (1.0 + np.exp(-p.displacement_k * (delta_auto - p.displacement_mid)))
         displaced = displacement_frac * freed_total
         
-        # 2. Calculate immediate redeployment (disabled at full automation) ----
+        # 2) Immediate redeployment (disabled at full automation) --------------
         full_auto = automation_fraction >= 0.9999
         redeployment_rate_eff = 0.0 if full_auto else p.redeployment_rate
         redeployed = redeployment_rate_eff * displaced
         
-        # 3. Calculate job finding for previously unemployed workers -----------
-        # Base hazard
-        hazard = p.job_finding_base_rate + p.job_finding_gwp_sensitivity * gwp_growth
-        hazard = max(0.0, min(1.0, hazard))
-        
-        # Reduce hazard as automation fraction grows (harder to reskill)
-        scaling = (1.0 - automation_fraction) ** p.job_finding_auto_exponent
-        hazard *= scaling
-        
-        # At full automation, no human re-employment
+        # 3) Job-finding hazard with exponential scarring ----------------------
+        # Hazard h = h0 · exp(-λ · d), where d is avg unemployment duration (years)
         if full_auto:
             hazard = 0.0
+        else:
+            h0 = max(0.0, min(1.0, p.job_finding_base_rate))
+            hazard = h0 * np.exp(-p.scarring_lambda * max(0.0, self._avg_duration))
+            hazard = max(0.0, min(1.0, hazard))
         
-        # Add labour growth to the unemployed pool before hires this step
-        unemployed_base = self.unemployed_labour + labour_growth_inflow
+        # 4) Update unemployment stock (random matching from the pool) ---------
+        U_prev = self.unemployed_labour
+        unemployed_base = U_prev + labour_growth_inflow
         hires_from_unemployed = unemployed_base * hazard
+        survivors = max(0.0, unemployed_base - hires_from_unemployed)
+        new_entrants = max(0.0, displaced - redeployed)
+        new_unemployed = survivors + new_entrants
         
-        # 4. Update unemployment stock ----------------------------------------
-        new_unemployed = max(0.0, unemployed_base - hires_from_unemployed) + (displaced - redeployed)
+        # 5) Update average unemployment duration (cohort-average) -------------
+        # Assume hires are a random sample from the pool; survivors age by dt; new entrants start at 0.
+        total_duration_prev = U_prev * self._avg_duration
+        prehire_total_duration = total_duration_prev  # labour_growth_inflow enters with 0 duration
+        survival_frac = 0.0 if unemployed_base <= 0.0 else (survivors / unemployed_base)
+        total_duration_after_hires = survival_frac * prehire_total_duration + survivors * dt
+        total_duration_final = total_duration_after_hires  # new entrants add 0 duration
+        self._avg_duration = (total_duration_final / new_unemployed) if new_unemployed > 1e-12 else 0.0
+        
+        # 6) Commit state and diagnostics -------------------------------------
         self.unemployed_labour = new_unemployed
-        self.U = self.unemployed_labour  # Update compatibility alias
-        
-        # 5. Calculate unemployment rate
+        self.U = self.unemployed_labour
         self.unemployment_rate = new_unemployed / current_labour if current_labour > 0 else 0.0
-        
-        # 6. Calculate effective labour supply
         self.labour_available = max(0.0, current_labour - new_unemployed)
         
         return {
