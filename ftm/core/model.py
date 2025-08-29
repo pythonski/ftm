@@ -7,6 +7,13 @@ import matplotlib.ticker as _mticker
 import os
 import sys
 import plotly.graph_objects as go  # type: ignore  # Added for interactive overlay plots
+from .energy import (
+  EnergyPriceModel,
+  energy_per_flop_joule,
+  largest_run_energy_kwh,
+  runtime_energy_kwh,
+  electricity_cost_real,
+)
 
 from . import utils
 from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
@@ -227,6 +234,17 @@ class SimulateTakeOff():
       t_cap = None,
       t_cap_overlays = 2032,  # General cap for all overlay plots that overrides individual t_cap values
       
+      # --- NEW: energy/OPEX parameters ---
+      energy_price_csv_path = 'Table_3._Energy_Prices_by_Sector_and_Source.csv',
+      energy_price_sector = 'commercial',  # 'commercial' | 'industrial' | 'average'
+      energy_price_units = 'real_2024',   # 'real_2024' | 'nominal'
+      energy_extrapolate = 'flat',
+      pJ_per_flop_2024 = 3.0e-12,         # delivered J/FLOP baseline at ~2024
+      energy_scaling_alpha = 1.0,         # exponent linking FLOP/$ to J/FLOP
+      landauer_floor_mult = 100.0,        # × Landauer per-bit floor
+      landauer_bits_lost = 1,
+      landauer_temp_K = 273.0,
+      
       # --- NEW: unemployment parameters ---
       unemployment_enabled=False,
       unemployment_params: dict = None,
@@ -269,6 +287,22 @@ class SimulateTakeOff():
 
     # Initialise shocks (empty list when none supplied)
     self.shocks = self._load_shocks(self.shocks)
+
+    # Initialise energy price model
+    try:
+      csv_path = self.energy_price_csv_path
+      if not os.path.isabs(csv_path):
+        # Resolve relative to workspace/project root if needed
+        csv_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', self.energy_price_csv_path))
+      self._energy_prices = EnergyPriceModel(
+        csv_path=csv_path,
+        sector=self.energy_price_sector,
+        units=self.energy_price_units,
+        extrapolate=self.energy_extrapolate,
+      )
+    except Exception as e:
+      print(f"[energy] Warning: failed to init price model: {e}")
+      self._energy_prices = None
 
     # --- NEW ---
     # Initialise the labour market model (if enabled)
@@ -631,6 +665,14 @@ class SimulateTakeOff():
     self.state_def.tfp_rnd = self.state_var()
     self.state_def.money_spent_training = self.state_var()
 
+    # --- OPEX / energy tracking ---
+    self.state_def.electricity_price_per_kwh = self.state_var()
+    self.state_def.energy_per_flop_joule = self.state_var()
+    self.state_def.largest_training_energy_kwh = self.state_var()
+    self.state_def.largest_training_electricity_cost_real = self.state_var()
+    self.state_def.runtime_energy_kwh = self.state_var()
+    self.state_def.runtime_electricity_cost_real = self.state_var()
+
     # --- Data stocks ---
     self.state_def.data_web = self.state_var()
     self.state_def.data_synthetic = self.state_var()
@@ -780,6 +822,7 @@ class SimulateTakeOff():
           self.apply_shocks(t_idx)
           self.automate_tasks(t_idx)
           self.production(t_idx)
+          self.update_energy_accounts(t_idx)
 
           # --- UNEMPLOYMENT SHOCK (optional second-pass) --------------------
           if self.unemployment_enabled and t_idx > 0:
@@ -2153,6 +2196,46 @@ class SimulateTakeOff():
       self.data_synthetic[t_idx] = 0.0
       self.data_total[t_idx] = 0.0
 
+  def update_energy_accounts(self, t_idx):
+    """Update electricity price, energy/FLOP, and OPEX metrics for this step."""
+    try:
+      t_year = self.index_to_time(t_idx)
+      # Price ($/kWh)
+      if self._energy_prices is not None:
+        p_kwh = self._energy_prices.price_per_kwh(t_year)
+      else:
+        p_kwh = 0.0
+      self.electricity_price_per_kwh[t_idx] = p_kwh
+
+      # Delivered energy per FLOP (J/FLOP)
+      Epf = energy_per_flop_joule(
+        self, t_idx,
+        E0_2024=float(self.pJ_per_flop_2024),
+        alpha=float(self.energy_scaling_alpha),
+        floor_mult=float(self.landauer_floor_mult),
+        bits_lost=int(self.landauer_bits_lost),
+        T_K=float(self.landauer_temp_K),
+      )
+      self.energy_per_flop_joule[t_idx] = Epf
+
+      # Largest training run energy and cost
+      E_kwh_train = largest_run_energy_kwh(self, t_idx, Epf)
+      self.largest_training_energy_kwh[t_idx] = E_kwh_train
+      self.largest_training_electricity_cost_real[t_idx] = electricity_cost_real(p_kwh, E_kwh_train)
+
+      # Runtime (inference + production-side compute) energy and cost for this step
+      E_kwh_runtime = runtime_energy_kwh(self, t_idx, Epf)
+      self.runtime_energy_kwh[t_idx] = E_kwh_runtime
+      self.runtime_electricity_cost_real[t_idx] = electricity_cost_real(p_kwh, E_kwh_runtime)
+    except Exception as e:
+      # Keep arrays defined; on failure set zeros
+      self.electricity_price_per_kwh[t_idx] = 0.0
+      self.energy_per_flop_joule[t_idx] = 0.0
+      self.largest_training_energy_kwh[t_idx] = 0.0
+      self.largest_training_electricity_cost_real[t_idx] = 0.0
+      self.runtime_energy_kwh[t_idx] = 0.0
+      self.runtime_electricity_cost_real[t_idx] = 0.0
+
   ###########################################################################
 
   ## AUXILIARY FUNCTIONS
@@ -3164,11 +3247,23 @@ class SimulateTakeOff():
       'Goods_Automation_Percent': goods_automation_rounded,
       'RND_Automation_Percent': rnd_automation_rounded
     })
+
+    # OPEX CSVs
+    opex_df = pd.DataFrame({
+      'Year': years_shifted,
+      'Electricity_Price_$per_kWh': self.electricity_price_per_kwh[:len(years_shifted)],
+      'Energy_per_FLOP_Joule': self.energy_per_flop_joule[:len(years_shifted)],
+      'Largest_Training_Energy_kWh': self.largest_training_energy_kwh[:len(years_shifted)],
+      'Largest_Training_Electricity_Cost_2024$': self.largest_training_electricity_cost_real[:len(years_shifted)],
+      'Runtime_Energy_kWh': self.runtime_energy_kwh[:len(years_shifted)],
+      'Runtime_Electricity_Cost_2024$': self.runtime_electricity_cost_real[:len(years_shifted)],
+    })
     
     # Save CSV files
     gwp_df.to_csv(os.path.join(save_dir, 'gwp_data.csv'), index=False)
     training_run_df.to_csv(os.path.join(save_dir, 'largest_training_run_data.csv'), index=False)
     automation_df.to_csv(os.path.join(save_dir, 'automation_levels_data.csv'), index=False)
+    opex_df.to_csv(os.path.join(save_dir, 'opex_data.csv'), index=False)
     
     # Save unemployment data if enabled
     if self.unemployment_enabled:
@@ -3380,29 +3475,30 @@ class SimulateTakeOff():
   
 def save_overlay_csv_data(models, save_dir, t_cap=None):
   """Save CSV files with overlay data for multiple scenarios.
-  
+
   Creates CSV files with data from all models (all timesteps from beginning to t_cap):
   - gwp_overlay_data.csv: Year and GWP values for each scenario
   - largest_training_run_overlay_data.csv: Year and largest training run values for each scenario
   - automation_levels_overlay_data.csv: Year and automation percentages for each scenario
   - unemployment_overlay_data.csv: Year and unemployment rates for each scenario (if any have unemployment enabled)
+  - opex_overlay_data.csv: Year and OPEX series for each scenario
   """
   import os
   
   # Prepare data for all models
   all_data = {}
   has_unemployment_models = False
-  
+
   # Check if any model has t_cap_overlays specified
   t_cap_overlays = None
   for name, model, color in models:
     if hasattr(model, 't_cap_overlays') and model.t_cap_overlays is not None:
       t_cap_overlays = model.t_cap_overlays
       break
-  
+
   # Use t_cap_overlays if available, otherwise use the passed t_cap
   effective_t_cap = t_cap_overlays if t_cap_overlays is not None else t_cap
-  
+
   for name, model, color in models:
     # Apply effective_t_cap if specified
     if effective_t_cap is not None:
@@ -3412,6 +3508,8 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
       training_run_data = model.biggest_training_run[:idx_cap]
       goods_automation = model.frac_tasks_automated_goods[:idx_cap] * 100
       rnd_automation = model.frac_tasks_automated_rnd[:idx_cap] * 100
+      opex_training = model.largest_training_electricity_cost_real[:idx_cap]
+      opex_runtime = model.runtime_electricity_cost_real[:idx_cap]
       if model.unemployment_enabled:
         unemployment_rate = model.U[:idx_cap] / (model.labour[:idx_cap] + model.U[:idx_cap]) * 100
         has_unemployment_models = True
@@ -3421,6 +3519,8 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
       training_run_data = model.biggest_training_run
       goods_automation = model.frac_tasks_automated_goods * 100
       rnd_automation = model.frac_tasks_automated_rnd * 100
+      opex_training = model.largest_training_electricity_cost_real
+      opex_runtime = model.runtime_electricity_cost_real
       if model.unemployment_enabled:
         unemployment_rate = model.U / (model.labour + model.U) * 100
         has_unemployment_models = True
@@ -3445,7 +3545,9 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
       'gwp': gwp_data,
       'training_run': training_formatted,
       'goods_automation': goods_automation_rounded,
-      'rnd_automation': rnd_automation_rounded
+      'rnd_automation': rnd_automation_rounded,
+      'opex_training': opex_training,
+      'opex_runtime': opex_runtime,
     }
     if model.unemployment_enabled:
       scenario_data['unemployment_rate'] = unemployment_rate_rounded
@@ -3472,14 +3574,22 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
     automation_overlay_data[f'Goods_Automation_{scenario_name}'] = data['goods_automation']
     automation_overlay_data[f'RND_Automation_{scenario_name}'] = data['rnd_automation']
   
+  # Prepare OPEX overlay data
+  opex_overlay_data = {'Year': all_data[list(all_data.keys())[0]]['years']}
+  for scenario_name, data in all_data.items():
+    opex_overlay_data[f'OPEX_Training_{scenario_name}'] = data['opex_training']
+    opex_overlay_data[f'OPEX_Runtime_{scenario_name}'] = data['opex_runtime']
+  
   # Create DataFrames and save
   gwp_overlay_df = pd.DataFrame(gwp_overlay_data)
   training_run_overlay_df = pd.DataFrame(training_run_overlay_data)
   automation_overlay_df = pd.DataFrame(automation_overlay_data)
+  opex_overlay_df = pd.DataFrame(opex_overlay_data)
   
   gwp_overlay_df.to_csv(os.path.join(save_dir, 'gwp_overlay_data.csv'), index=False)
   training_run_overlay_df.to_csv(os.path.join(save_dir, 'largest_training_run_overlay_data.csv'), index=False)
   automation_overlay_df.to_csv(os.path.join(save_dir, 'automation_levels_overlay_data.csv'), index=False)
+  opex_overlay_df.to_csv(os.path.join(save_dir, 'opex_overlay_data.csv'), index=False)
   
   # Prepare and save unemployment overlay data if any models have unemployment enabled
   if has_unemployment_models:
@@ -3630,7 +3740,28 @@ if __name__ == "__main__":
       fig.update_layout(title='Largest training run over time – overlay', template='plotly_white')
       fig.write_image(os.path.join(overlay_dir, 'largest_training_run.png'), width=1400, height=800)
 
-      # 4) Unemployment rate overlay (if any model has unemployment enabled)
+      # 4) OPEX overlay (training and runtime electricity costs)
+      fig = go.Figure()
+      for idx, (name, m, color) in enumerate(models):
+        plot_color = color if color is not None else colors[idx % len(colors)]
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
+          x = m.timesteps[:idx_cap]
+          y_train = m.largest_training_electricity_cost_real[:idx_cap]
+          y_run = m.runtime_electricity_cost_real[:idx_cap]
+        else:
+          x = m.timesteps
+          y_train = m.largest_training_electricity_cost_real
+          y_run = m.runtime_electricity_cost_real
+        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y_train, mode='lines', name=f"{name} – training OPEX",
+                                 line=dict(color=plot_color, dash='solid')))
+        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y_run, mode='lines', name=f"{name} – runtime OPEX",
+                                 line=dict(color=plot_color, dash='dot')))
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='Electricity OPEX over time – overlay (2024 $)', template='plotly_white')
+      fig.write_image(os.path.join(overlay_dir, 'opex.png'), width=1400, height=800)
+
+      # 5) Unemployment rate overlay (if any model has unemployment enabled)
       unemployment_models = [(name, m, color) for name, m, color in models if m.unemployment_enabled]
       if unemployment_models:
         fig = go.Figure()
@@ -3655,7 +3786,7 @@ if __name__ == "__main__":
                           yaxis_title='Unemployment Rate (%)')
         fig.write_image(os.path.join(overlay_dir, 'unemployment_rate.png'), width=1400, height=800)
 
-      # 5) Save CSV files with overlay data
+      # 6) Save CSV files with overlay data
       save_overlay_csv_data(models, overlay_dir, effective_t_cap)
 
       # Exit – skip legacy per-scenario plotting
@@ -3820,6 +3951,24 @@ if __name__ == "__main__":
     
     # 8) Save CSV files with data
     model.save_csv_data(save_dir=plot_dir, t_cap=getattr(model, 't_cap', None))
+
+    # 9) Runtime OPEX plot (2024 $)
+    plt.figure(figsize=(14, 8), dpi=80)
+    # Apply t_cap if specified
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      x = model.timesteps[:idx_cap]
+      y = model.runtime_electricity_cost_real[:idx_cap]
+    else:
+      x = model.timesteps
+      y = model.runtime_electricity_cost_real
+    plt.plot(x, y, color='crimson', label='Runtime OPEX (2024 $)')
+    plt.title('Runtime electricity costs over time')
+    plt.legend()
+    model._plot_vlines()
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'runtime_opex.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
     
     print(f"All plots and CSV files saved to: {plot_dir}")
     
@@ -4037,3 +4186,43 @@ if __name__ == "__main__":
   # New overlay fraction plot
   # ----------------------------
   model.plot_fraction_paths_overlay(save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
+
+  def update_energy_accounts(self, t_idx):
+    """Update electricity price, energy/FLOP, and OPEX metrics for this step."""
+    try:
+      t_year = self.index_to_time(t_idx)
+      # Price ($/kWh)
+      if self._energy_prices is not None:
+        p_kwh = self._energy_prices.price_per_kwh(t_year)
+      else:
+        p_kwh = 0.0
+      self.electricity_price_per_kwh[t_idx] = p_kwh
+
+      # Delivered energy per FLOP (J/FLOP)
+      Epf = energy_per_flop_joule(
+        self, t_idx,
+        E0_2024=float(self.pJ_per_flop_2024),
+        alpha=float(self.energy_scaling_alpha),
+        floor_mult=float(self.landauer_floor_mult),
+        bits_lost=int(self.landauer_bits_lost),
+        T_K=float(self.landauer_temp_K),
+      )
+      self.energy_per_flop_joule[t_idx] = Epf
+
+      # Largest training run energy and cost
+      E_kwh_train = largest_run_energy_kwh(self, t_idx, Epf)
+      self.largest_training_energy_kwh[t_idx] = E_kwh_train
+      self.largest_training_electricity_cost_real[t_idx] = electricity_cost_real(p_kwh, E_kwh_train)
+
+      # Runtime (inference + production-side compute) energy and cost for this step
+      E_kwh_runtime = runtime_energy_kwh(self, t_idx, Epf)
+      self.runtime_energy_kwh[t_idx] = E_kwh_runtime
+      self.runtime_electricity_cost_real[t_idx] = electricity_cost_real(p_kwh, E_kwh_runtime)
+    except Exception as e:
+      # Keep arrays defined; on failure set zeros
+      self.electricity_price_per_kwh[t_idx] = 0.0
+      self.energy_per_flop_joule[t_idx] = 0.0
+      self.largest_training_energy_kwh[t_idx] = 0.0
+      self.largest_training_electricity_cost_real[t_idx] = 0.0
+      self.runtime_energy_kwh[t_idx] = 0.0
+      self.runtime_electricity_cost_real[t_idx] = 0.0
