@@ -102,7 +102,7 @@
     "gamma_data": 0.5,
     "initial_frac_compute_data": 1e-4,
     "frac_compute_data_ceiling": 0.02,
-    "data_addon_enabled": true,
+    "data_addon_enabled": false,
     "pi_clip": 10.0,
     "extended_data_model": false,
     "phi_xi": 0.1
