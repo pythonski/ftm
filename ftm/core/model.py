@@ -2125,6 +2125,14 @@ class SimulateTakeOff():
     keys = sorted(list(quantile_dict.keys()))
     values = sorted(list(quantile_dict.values()))
 
+    # Ensure numeric arrays (avoid object dtype causing np.log10 errors)
+    keys = np.asarray(keys, dtype=float)
+    values = np.asarray(values, dtype=float)
+
+    # Values must be strictly positive for log10
+    if np.any(values <= 0):
+      raise ValueError("Quantile values must be positive for log10 interpolation")
+
     # Logarithmic interpolation
     result = 10**np.interp(q, keys, np.log10(values))
 
@@ -2203,10 +2211,12 @@ class SimulateTakeOff():
       labour_substitution,
     )
 
+  @staticmethod
   def ces_production_function(inputs, alphas, rho, tfp=1):
     from .optimization import ces_production_function as _ces
     return _ces(inputs, alphas, rho, tfp)
 
+  @staticmethod
   def nested_ces_production_function(
     capital, cognitive_inputs,
     outer_weights, inner_weights,

@@ -32,6 +32,10 @@ _jobs: Dict[str, Dict[str, Any]] = {}
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'static')
 # ftm/api → .. = ftm, .. = /app; then /scenarios
 SCENARIOS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'scenarios'))
+# Prefer upper-case Race directory but fall back to lower-case if needed
+_PRECOMP_RACE_DIR_UPPER = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'Race'))
+_PRECOMP_RACE_DIR_LOWER = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'race'))
+PRECOMP_RACE_DIR = _PRECOMP_RACE_DIR_UPPER if os.path.isdir(_PRECOMP_RACE_DIR_UPPER) else _PRECOMP_RACE_DIR_LOWER
 
 
 def _jobs_dir() -> str:
@@ -111,6 +115,30 @@ def get_scenario(name: str):
 
 
 # ----------------------------------------------------------------------------
+# Precomputed Race CSVs
+# ----------------------------------------------------------------------------
+@app.get('/race/precomputed/list')
+def race_precomputed_list():
+  if not os.path.isdir(PRECOMP_RACE_DIR):
+    return jsonify({'files': [], 'note': 'precomputed race directory not found'}), 200
+  files = [f for f in os.listdir(PRECOMP_RACE_DIR) if f.endswith('.csv')]
+  files.sort()
+  return jsonify({'files': files})
+
+
+@app.get('/race/precomputed/<path:filename>')
+def race_precomputed_get(filename: str):
+  if not os.path.isdir(PRECOMP_RACE_DIR):
+    return jsonify({'error': 'precomputed race directory not found'}), 404
+  if '..' in filename or filename.startswith('/'):
+    abort(400)
+  target = os.path.join(PRECOMP_RACE_DIR, filename)
+  if not os.path.exists(target):
+    return jsonify({'error': 'file not found'}), 404
+  return send_from_directory(PRECOMP_RACE_DIR, filename, as_attachment=False)
+
+
+# ----------------------------------------------------------------------------
 # Spec endpoint: expose params (min, default, max)
 # ----------------------------------------------------------------------------
 @app.get('/spec')
@@ -142,6 +170,7 @@ def spec():
 # ----------------------------------------------------------------------------
 # Job runner
 # ----------------------------------------------------------------------------
+
 
 def _run_simulation_job(job_id: str, overrides: Dict[str, Any]):
   with _jobs_lock:

@@ -16,6 +16,64 @@
 
   function el(id){ return document.getElementById(id); }
 
+  async function fetchCsvText(url){
+    const res = await fetch(url);
+    if(!res.ok) throw new Error('GET ' + url + ' failed');
+    return res.text();
+  }
+  function parseCsv(text){
+    const lines = text.trim().split(/\r?\n/);
+    const headers = lines[0].split(',');
+    const rows = lines.slice(1).map(line => {
+      const parts = line.split(',');
+      const obj = {};
+      headers.forEach((h, i) => obj[h] = parts[i]);
+      return obj;
+    });
+    return { headers, rows };
+  }
+
+  function drawPlotsFromCsvs(baseUrl){
+    // baseUrl must serve CSV files: gwp_data.csv, largest_training_run_data.csv, automation_levels_data.csv, unemployment_data.csv
+    const urls = {
+      gwp: baseUrl + '/gwp_data.csv',
+      training: baseUrl + '/largest_training_run_data.csv',
+      automation: baseUrl + '/automation_levels_data.csv',
+      unemployment: baseUrl + '/unemployment_data.csv'
+    };
+    Promise.all([
+      fetchCsvText(urls.gwp).then(parseCsv).catch(() => null),
+      fetchCsvText(urls.training).then(parseCsv).catch(() => null),
+      fetchCsvText(urls.automation).then(parseCsv).catch(() => null),
+      fetchCsvText(urls.unemployment).then(parseCsv).catch(() => null)
+    ]).then(([gwp, training, automation, unemployment]) => {
+      if(gwp){
+        const x = gwp.rows.map(r => Number(r.Year));
+        const y = gwp.rows.map(r => Number(r.GWP));
+        Plotly.newPlot('plot-gwp', [{ x, y, mode: 'lines', name: 'GWP' }], { title: 'GWP' }, {displayModeBar:false});
+      }
+      if(training){
+        const x = training.rows.map(r => Number(r.Year));
+        const y = training.rows.map(r => Number((r.Largest_Training_Run||'0').replace(/e\+/i,'e+').replace(/e\-/i,'e-')));
+        Plotly.newPlot('plot-training', [{ x, y, mode: 'lines', name: 'Largest Training Run' }], { title: 'Largest Training Run (FLOPs)' }, {displayModeBar:false});
+      }
+      if(automation){
+        const x = automation.rows.map(r => Number(r.Year));
+        const goods = automation.rows.map(r => Number(r.Goods_Automation_Percent));
+        const rnd = automation.rows.map(r => Number(r.RND_Automation_Percent));
+        Plotly.newPlot('plot-automation', [
+          { x, y: goods, mode: 'lines', name: 'Goods %' },
+          { x, y: rnd, mode: 'lines', name: 'R&D %' }
+        ], { title: 'Automation Levels (%)' }, {displayModeBar:false});
+      }
+      if(unemployment){
+        const x = unemployment.rows.map(r => Number(r.Year));
+        const y = unemployment.rows.map(r => Number(r.Unemployment_Rate_Percent));
+        Plotly.newPlot('plot-unemployment', [{ x, y, mode: 'lines', name: 'Unemployment %' }], { title: 'Unemployment (%)' }, {displayModeBar:false});
+      }
+    }).catch(() => {});
+  }
+
   async function init(){
     const root = document.getElementById('pysim-dashboard');
     if(!root) return;
@@ -23,6 +81,14 @@
     const controls = document.getElementById('pysim-controls');
     const statusPre = document.getElementById('pysim-status');
     const runBtn = document.getElementById('pysim-run');
+
+    // Pre-run: load Race scenario CSVs if available
+    try{
+      const pre = await apiGet(apiBase, '/race/precomputed/list');
+      if(Array.isArray(pre.files) && pre.files.length){
+        drawPlotsFromCsvs(apiBase + '/race/precomputed');
+      }
+    } catch(e){ /* ignore */ }
 
     // Load spec
     let spec;
@@ -84,7 +150,9 @@
             clearInterval(poll);
             const listing = await apiGet(apiBase, '/results/' + jobId + '/list');
             statusPre.textContent += '\nFiles: ' + (listing.files || []).join(', ');
-            // TODO: Fetch CSVs and draw with Plotly here
+            // draw from job results
+            const base = apiBase + '/results/' + jobId;
+            drawPlotsFromCsvs(base);
           }
           if(st.status === 'error'){
             clearInterval(poll);
