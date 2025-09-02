@@ -65,10 +65,10 @@
       "year": 2025,
       "ooms": 1,
       "software_multiplier": 1,
-      "enabled": false
+      "enabled": true
     }
   ],
-  "unemployment_enabled": true,
+  "unemployment_enabled": false,
   "unemployment_type": "legacy",
   "unemployment_params": {
     "logistic_k": 15,
