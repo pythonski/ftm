@@ -1,0 +1,454 @@
+import os
+import sys
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.ticker as _mticker
+import plotly.graph_objects as go  # type: ignore
+
+from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
+from .model import SimulateTakeOff
+from .export import save_overlay_csv_data
+from .plotting import (
+  plot_model_metric,
+  plot_vlines,
+  plot_fraction_paths_overlay,
+  plot_unemployment_rate,
+)
+
+
+if __name__ == "__main__":
+  parser = init_cli_arguments()
+  args = handle_cli_arguments(parser)
+
+  param_jsons = getattr(args, 'param_json', None)
+
+  if param_jsons:
+    if not isinstance(param_jsons, (list, tuple)):
+      param_jsons = [param_jsons]
+
+    if len(param_jsons) > 1:
+      models = []
+      for json_path in param_jsons:
+        title, json_params, color = __import__('ftm.core.utils', fromlist=['load_parameters_from_json']).load_parameters_from_json(json_path)
+        if title is None:
+          title = os.path.splitext(os.path.basename(json_path))[0]
+        m = SimulateTakeOff(**json_params, title=title)
+        m.run_simulation()
+        models.append((title, m, color))
+
+      _BASE_PLOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+      overlay_dir = os.path.join(_BASE_PLOT_DIR, 'overlay_plots')
+      os.makedirs(overlay_dir, exist_ok=True)
+
+      colors = plt.rcParams['axes.prop_cycle'].by_key()['color']
+      _YEAR_SHIFT = 3
+
+      t_cap_overlays = None
+      for name, m, color in models:
+        if hasattr(m, 't_cap_overlays') and m.t_cap_overlays is not None:
+          t_cap_overlays = m.t_cap_overlays
+          break
+
+      effective_t_cap = t_cap_overlays if t_cap_overlays is not None else getattr(models[0][1], 't_cap', None) if models else None
+
+      fig = go.Figure()
+      for idx, (name, m, color) in enumerate(models):
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
+          x = m.timesteps[:idx_cap]
+          y = m.gwp[:idx_cap]
+        else:
+          x = m.timesteps
+          y = m.gwp
+        plot_color = color if color is not None else colors[idx % len(colors)]
+        x_shifted = x + _YEAR_SHIFT
+        fig.add_trace(go.Scatter(x=x_shifted, y=y, mode='lines', name=name,
+                                 line=dict(color=plot_color)))
+      fig.update_yaxes(type='log')
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='GWP over time – overlay', template='plotly_white')
+      fig.write_image(os.path.join(overlay_dir, 'gwp.png'), width=1400, height=800)
+
+      fig = go.Figure()
+      for idx, (name, m, color) in enumerate(models):
+        plot_color = color if color is not None else colors[idx % len(colors)]
+        full_auto_year = m.timeline_metrics['automation_gns_100%']
+        idx_end = m.t_idx if np.isnan(full_auto_year) else min(m.time_to_index(full_auto_year + 1), m.t_idx)
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
+          idx_end = min(idx_end, idx_cap)
+        x_vals = m.timesteps[:idx_end] + _YEAR_SHIFT
+        y_vals = m.frac_tasks_automated_goods[:idx_end] * 100
+        fig.add_trace(go.Scatter(x=x_vals, y=y_vals, mode='lines', name=name, 
+                                 line=dict(color=plot_color)))
+      fig.update_yaxes(range=[0, 100], dtick=5)
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='Automation percentage over time – overlay', template='plotly_white',
+                        yaxis_title='Percentage of tasks automated',
+                        legend=dict(x=0.02, y=0.98, xanchor='left', yanchor='top', 
+                                   font=dict(size=16), bgcolor='rgba(255,255,255,0.8)'))
+      fig.write_image(os.path.join(overlay_dir, 'automation_percent.png'), width=1400, height=800)
+
+      fig = go.Figure()
+      for idx, (name, m, color) in enumerate(models):
+        plot_color = color if color is not None else colors[idx % len(colors)]
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
+          x = m.timesteps[:idx_cap]
+          y = m.biggest_training_run[:idx_cap]
+        else:
+          x = m.timesteps
+          y = m.biggest_training_run
+        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y, mode='lines', name=name, 
+                                 line=dict(color=plot_color)))
+      fig.update_yaxes(type='log')
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='Largest training run over time – overlay', template='plotly_white')
+      fig.write_image(os.path.join(overlay_dir, 'largest_training_run.png'), width=1400, height=800)
+
+      fig = go.Figure()
+      for idx, (name, m, color) in enumerate(models):
+        plot_color = color if color is not None else colors[idx % len(colors)]
+        if effective_t_cap is not None:
+          idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
+          x = m.timesteps[:idx_cap]
+          y_train = m.largest_training_electricity_cost_real[:idx_cap]
+          y_run = m.runtime_electricity_cost_real[:idx_cap]
+        else:
+          x = m.timesteps
+          y_train = m.largest_training_electricity_cost_real
+          y_run = m.runtime_electricity_cost_real
+        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y_train, mode='lines', name=f"{name} – training OPEX",
+                                 line=dict(color=plot_color, dash='solid')))
+        fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=y_run, mode='lines', name=f"{name} – runtime OPEX",
+                                 line=dict(color=plot_color, dash='dot')))
+      fig.update_xaxes(dtick=5)
+      fig.update_layout(title='Electricity OPEX over time – overlay (2024 $)', template='plotly_white')
+      fig.write_image(os.path.join(overlay_dir, 'opex.png'), width=1400, height=800)
+
+      unemployment_models = [(name, m, color) for name, m, color in models if m.unemployment_enabled]
+      if unemployment_models:
+        fig = go.Figure()
+        for idx, (name, m, color) in enumerate(unemployment_models):
+          plot_color = color if color is not None else colors[idx % len(colors)]
+          if effective_t_cap is not None:
+            idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
+            x = m.timesteps[:idx_cap]
+            u_rate = m.U[:idx_cap] / (m.labour[:idx_cap] + m.U[:idx_cap]) * 100
+          else:
+            x = m.timesteps
+            u_rate = m.U / (m.labour + m.U) * 100
+          fig.add_trace(go.Scatter(x=x + _YEAR_SHIFT, y=u_rate, mode='lines', name=name,
+                                   line=dict(color=plot_color)))
+        fig.update_yaxes(range=[0, 100], title='Unemployment Rate (%)')
+        fig.update_xaxes(dtick=5)
+        fig.update_layout(title='Unemployment Rate over time – overlay', template='plotly_white',
+                          legend=dict(x=1.02, y=1, xanchor='left', yanchor='top'),
+                          yaxis_title='Unemployment Rate (%)')
+        fig.write_image(os.path.join(overlay_dir, 'unemployment_rate.png'), width=1400, height=800)
+
+      save_overlay_csv_data(models, overlay_dir, effective_t_cap)
+      sys.exit(0)
+
+    json_path = param_jsons[0]
+    title, json_params, color = __import__('ftm.core.utils', fromlist=['load_parameters_from_json']).load_parameters_from_json(json_path)
+    model = SimulateTakeOff(**json_params, title=title)
+
+    if title:
+      import re
+      safe_title = re.sub(r'[^\w\-_.]', '_', title)
+      plot_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', safe_title))
+    else:
+      plot_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'plots'))
+
+    os.makedirs(plot_dir, exist_ok=True)
+
+    model.run_simulation()
+
+    _YEAR_SHIFT = 3
+
+    def _shift_x():
+      ax = plt.gca()
+      ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + _YEAR_SHIFT)}"))
+      ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+
+    plt.figure(figsize=(14, 8), dpi=80)
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      x = model.timesteps[:idx_cap]
+      y = model.gwp[:idx_cap]
+    else:
+      x = model.timesteps
+      y = model.gwp
+    plot_color = color if color is not None else 'black'
+    plt.plot(x, y, label='GWP', color=plot_color)
+    plt.yscale('log')
+    plt.title('GWP over time')
+    plt.legend()
+    plot_vlines(model)
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'gwp.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+
+    plt.figure(figsize=(14, 8), dpi=80)
+    full_auto_year = model.timeline_metrics['automation_gns_100%']
+    idx_end = model.t_idx if np.isnan(full_auto_year) else min(model.time_to_index(full_auto_year + 1), model.t_idx)
+
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      idx_end = min(idx_end, idx_cap)
+
+    x_vals = model.timesteps[:idx_end]
+    goods_color = color if color is not None else 'blue'
+    rnd_color = color if color is not None else 'orange'
+    plt.plot(x_vals, model.frac_tasks_automated_goods[:idx_end] * 100, label='Goods', color=goods_color)
+    plt.plot(x_vals, model.frac_tasks_automated_rnd[:idx_end] * 100, label='R&D', color=rnd_color)
+    plt.ylabel('Percentage of tasks automated')
+    plt.ylim(0, 100)
+    plt.title('Automation percentage over time')
+    plt.gca().yaxis.set_major_locator(_mticker.MultipleLocator(5))
+    plt.legend()
+    plot_vlines(model)
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+
+    if model.unemployment_enabled:
+      plot_unemployment_rate(model, save_path=os.path.join(plot_dir, 'unemployment_rate.png'), t_cap=getattr(model, 't_cap', None))
+
+    plt.figure(figsize=(14, 8), dpi=80)
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      x = model.timesteps[:idx_cap]
+      y = model.biggest_training_run[:idx_cap]
+    else:
+      x = model.timesteps
+      y = model.biggest_training_run
+    plot_color = color if color is not None else 'green'
+    plt.plot(x, y, label='Largest training run', color=plot_color)
+    plt.yscale('log')
+    plt.title('Largest training run over time')
+    plt.legend()
+    plot_vlines(model)
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+
+    delta_idx = int(1 / model.t_step)
+    if model.t_idx > delta_idx:
+      if getattr(model, 't_cap', None) is not None:
+        idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+        x_lr_growth = model.timesteps[delta_idx:idx_cap]
+        y_lr_growth = np.log(model.biggest_training_run[delta_idx:idx_cap] / model.biggest_training_run[:len(model.biggest_training_run[delta_idx:idx_cap])])
+      else:
+        x_lr_growth = model.timesteps[delta_idx:]
+        y_lr_growth = np.log(model.biggest_training_run[delta_idx:] / model.biggest_training_run[:len(model.biggest_training_run)-delta_idx])
+
+      plt.figure(figsize=(14, 8), dpi=80)
+      plot_color = color if color is not None else 'green'
+      plt.plot(x_lr_growth, y_lr_growth, color=plot_color, label='Largest training run growth')
+      plt.title('Largest training run yearly growth rate')
+      plt.ylabel('ln growth per year')
+      plt.legend()
+      plot_vlines(model)
+      _shift_x()
+      plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+
+    if model.t_idx > delta_idx:
+      if getattr(model, 't_cap', None) is not None:
+        idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+        x_growth = model.timesteps[delta_idx:idx_cap]
+        y_growth = np.log(model.gwp[delta_idx:idx_cap] / model.gwp[:len(model.gwp[delta_idx:idx_cap])])
+      else:
+        x_growth = model.timesteps[delta_idx:]
+        y_growth = np.log(model.gwp[delta_idx:] / model.gwp[:len(model.gwp)-delta_idx])
+
+      plt.figure(figsize=(14, 8), dpi=80)
+      plot_color = color if color is not None else 'black'
+      plt.plot(x_growth, y_growth, color=plot_color, label='GWP growth')
+      plt.title('GWP yearly growth rate')
+      plt.ylabel('ln growth per year')
+      plt.legend()
+      plot_vlines(model)
+      _shift_x()
+      plt.savefig(os.path.join(plot_dir, 'gwp_growth.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+
+    plot_fraction_paths_overlay(model, save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None))
+
+    plt.figure(figsize=(14, 8), dpi=80)
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      x = model.timesteps[:idx_cap]
+      y = model.runtime_electricity_cost_real[:idx_cap]
+    else:
+      x = model.timesteps
+      y = model.runtime_electricity_cost_real
+    plt.plot(x, y, color='crimson', label='Runtime OPEX (2024 $)')
+    plt.title('Runtime electricity costs over time')
+    plt.legend()
+    plot_vlines(model)
+    _shift_x()
+    plt.savefig(os.path.join(plot_dir, 'runtime_opex.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+
+    print(f"All plots and CSV files saved to: {plot_dir}")
+    sys.exit(0)
+
+  parameter_table = get_parameter_table(tradeoff_enabled="from_spreadsheet")
+  best_guess_parameters = {parameter: row['Best guess'] for parameter, row in parameter_table.iterrows()}
+  model = SimulateTakeOff(**best_guess_parameters)
+  title = getattr(model, 'title', None)
+
+  model.run_simulation()
+
+  updated_conservative = (title == 'updated_conservative')
+  _YEAR_SHIFT = 3
+  _PLOT_CAP_YEAR = 2100
+  _PLOT_CAP_X = _PLOT_CAP_YEAR - _YEAR_SHIFT
+
+  def _customise_axis(ax, t_cap=None):
+    _PLOT_START_YEAR = 2025
+    _PLOT_START_X = _PLOT_START_YEAR - _YEAR_SHIFT
+    ax.set_xlim(left=_PLOT_START_X)
+    if t_cap is not None:
+      _PLOT_CAP_X = t_cap - _YEAR_SHIFT
+      _, xmax = ax.get_xlim()
+      ax.set_xlim(right=min(xmax, _PLOT_CAP_X))
+      ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
+    elif updated_conservative:
+      ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+      _, xmax = ax.get_xlim()
+      ax.set_xlim(right=min(xmax, _PLOT_CAP_X))
+
+  plot_model_metric(model, 'gwp', year_shift=3, t_cap=getattr(model, 't_cap', None))
+  if plt.gca().lines:
+    plt.gca().lines[0].set_label('GWP')
+  plt.legend()
+  _customise_axis(plt.gca(), t_cap=getattr(model, 't_cap', None))
+
+  if updated_conservative:
+    _PLOT_DIR_NAME = 'conservative_plots'
+  elif title == 'updated_baseline':
+    _PLOT_DIR_NAME = 'baseline_plots'
+  else:
+    _PLOT_DIR_NAME = 'plots'
+
+  _BASE_PLOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+  plot_dir = os.path.join(_BASE_PLOT_DIR, _PLOT_DIR_NAME)
+  os.makedirs(plot_dir, exist_ok=True)
+  plt.savefig(os.path.join(plot_dir, 'gwp.png'), dpi=300, bbox_inches='tight')
+  plt.close('all')
+
+  plt.figure(figsize=(14,8), dpi=80)
+  full_auto_year = model.timeline_metrics['automation_gns_100%']
+  if np.isnan(full_auto_year):
+    idx_end = model.t_idx
+  else:
+    idx_end = model.time_to_index(full_auto_year + 1)
+    idx_end = min(idx_end, model.t_idx)
+
+  if getattr(model, 't_cap', None) is not None:
+    idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+    idx_end = min(idx_end, idx_cap)
+
+  x = model.timesteps[:idx_end]
+  plt.plot(x, model.frac_tasks_automated_goods[:idx_end] * 100, label='Goods', color='blue')
+  plt.plot(x, model.frac_tasks_automated_rnd[:idx_end] * 100, label='R&D', color='orange')
+  plt.ylabel('Percentage of tasks automated')
+  plt.ylim(0, 100)
+  plot_vlines(model)
+  ax = plt.gca()
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+  ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
+  ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
+  plt.legend()
+  plt.title('Automation percentage over time')
+  _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
+
+  plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
+  plt.close('all')
+
+  if model.unemployment_enabled:
+    plot_unemployment_rate(model, save_path=os.path.join(plot_dir, 'unemployment_rate.png'), t_cap=getattr(model, 't_cap', None))
+
+  plt.figure(figsize=(14,8), dpi=80)
+  if getattr(model, 't_cap', None) is not None:
+    cap_year = model.t_cap
+  else:
+    cap_year = 2100 if updated_conservative else 2035
+  idx_end_lr = min(model.time_to_index(cap_year), model.t_idx)
+  x = model.timesteps[:idx_end_lr]
+  plt.plot(x, model.biggest_training_run[:idx_end_lr], color='green', label='Largest training run')
+  y_lr = model.biggest_training_run[:idx_end_lr]
+  if len(y_lr) > 1:
+    peak_idx = int(np.argmax(y_lr))
+    peak_y = y_lr[peak_idx]
+    if peak_idx < len(y_lr) - 1 and y_lr[-1] < peak_y:
+      peak_x = x[peak_idx]
+  plt.yscale('log')
+  if len(model.biggest_training_run) > 0:
+    ymin = model.biggest_training_run[0] * 0.8
+    ax = plt.gca()
+    ymax = ax.get_ylim()[1]
+    ax.set_ylim(bottom=ymin, top=ymax)
+  ax = plt.gca()
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+  ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
+  if len(x) > 0:
+    ax.set_xlim(left=x[0])
+  plt.title('Largest training run over time')
+  plot_vlines(model)
+  plt.legend()
+  _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
+  plt.savefig(os.path.join(plot_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
+  plt.close('all')
+
+  delta_idx = int(1 / model.t_step)
+  if getattr(model, 't_cap', None) is not None:
+    cap_year_growth = model.t_cap
+  else:
+    cap_year_growth = 2100 if updated_conservative else 2035
+  idx_end_growth = min(model.time_to_index(cap_year_growth), model.t_idx)
+
+  x_growth = model.timesteps[delta_idx:idx_end_growth]
+  min_len = min(len(model.gwp[delta_idx:idx_end_growth]), len(model.gwp[:idx_end_growth-delta_idx]))
+  y_growth = np.log(model.gwp[delta_idx:delta_idx+min_len] / model.gwp[:min_len])
+
+  plt.figure(figsize=(14, 8), dpi=80)
+  plt.plot(x_growth, y_growth, color='black', label='GWP growth')
+  plot_vlines(model)
+
+  ax = plt.gca()
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+  ax.xaxis.set_major_locator(_mticker.MultipleLocator(2))
+  plt.legend()
+  plt.title('GWP yearly growth rate')
+  plt.ylabel('ln growth per year')
+  _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
+  plt.savefig(os.path.join(plot_dir, 'gwp_growth.png'), dpi=300, bbox_inches='tight')
+  plt.close('all')
+
+  idx_end_lr_growth = idx_end_lr
+  if idx_end_lr_growth - delta_idx > 0:
+    x_lr_growth = model.timesteps[delta_idx:idx_end_lr_growth]
+    min_len = min(len(model.biggest_training_run[delta_idx:idx_end_lr_growth]), len(model.biggest_training_run[:idx_end_lr_growth-delta_idx]))
+    y_lr_growth = np.log(model.biggest_training_run[delta_idx:delta_idx+min_len] / model.biggest_training_run[:min_len])
+
+    plt.figure(figsize=(14, 8), dpi=80)
+    plot_color = color if color is not None else 'green'
+    plt.plot(x_lr_growth, y_lr_growth, color=plot_color, label='Largest training run growth')
+    plot_vlines(model)
+
+    ax = plt.gca()
+    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
+    ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
+    plt.legend()
+    plt.title('Largest training run yearly growth rate')
+    plt.ylabel('ln growth per year')
+    _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
+    plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+
+  plot_fraction_paths_overlay(model, save_path=os.path.join(plot_dir, 'fraction_paths_overlay.png'), t_cap=getattr(model, 't_cap', None)) 

@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.swp
+*.swo
+
+# Venvs
+.venv/
+venv/
+
+# Git and editor
+.git/
+.gitignore
+.idea/
+.vscode/
+
+# Caches / outputs
+_cache_/
+_output_/
+*.png
+*.svg
+*.pdf
+
+# Node / web
+node_modules/
+
+# OS junk
+.DS_Store
+Thumbs.db 

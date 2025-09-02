@@ -6,7 +6,20 @@ __all__ = [
     "LegacyUnemploymentParams",
     "LegacyUnemploymentModel",
     "compute_freed_labour_by_sector",
+    "second_pass_reallocate",
 ]
+
+
+def _softplus(x: np.ndarray, a: float) -> np.ndarray:
+    """Smooth positive-part operator a*log(1+exp(x/a)).
+    Numerically-stable implementation using the identity:
+    softplus(y) = log1p(exp(-|y|)) + max(y, 0), with y = x/a.
+    When a<=0, falls back to max(0, x) elementwise.
+    """
+    if a <= 0:
+        return np.maximum(0.0, x)
+    y = x / max(a, 1e-18)
+    return a * (np.log1p(np.exp(-np.abs(y))) + np.maximum(y, 0.0))
 
 
 def _logistic_displacement(delta_auto: float, k: float, mid: float) -> float:
@@ -171,38 +184,96 @@ class LegacyUnemploymentModel:
         }
 
 
-def _sector_freed(prev: np.ndarray, curr: np.ndarray) -> float:
-    """Vectorised helper: labour freed in a single sector for one step."""
-    # Positive values → labour no longer required; negative values ignored.
-    delta = np.maximum(0.0, prev - curr)
-    return float(delta.sum())
+def _sector_freed(prev: np.ndarray, curr: np.ndarray, a: float) -> float:
+    """Vectorised helper: labour freed in a single sector for one step.
+    Uses softplus with smoothness *a*; when *a*<=0, reverts to positive part.
+    """
+    delta = prev - curr
+    return float(_softplus(delta, a).sum())
 
 
 def compute_freed_labour_by_sector(
     prev_state: Dict[str, np.ndarray],
     curr_state: Dict[str, np.ndarray],
+    a: float = 0.0,
 ) -> Tuple[Dict[str, float], float]:
     """Compute freed labour for all sectors between two consecutive steps.
-    
-    The state dictionaries must map the sector identifiers 'G', 'H', 'S' to
-    task-level labour-input vectors including the dummy compute task at index 0.
-    
+
+    The *state* dictionaries must map the sector identifiers ``'G'``, ``'H'``,
+    ``'S'`` and ``'T'`` to *task-level* labour-input vectors **including** the
+    dummy *compute* task at index 0.
+
+    Parameters
+    ----------
+    prev_state, curr_state : dict
+        Maps sector → task-level labour vectors (including index 0 dummy task).
+    a : float
+        Softplus smoothness; when 0, uses a hard positive-part max(0, x).
+
     Returns
     -------
     Tuple[Dict[str, float], float]
-        A pair (freed_by_sector, freed_total) where
-        - freed_by_sector: dict with per-sector freed labour counts
-        - freed_total: float with economy-wide freed labour
+        A pair *(freed_by_sector, freed_total)*.
     """
     freed_by_sec: Dict[str, float] = {}
-    
+
     total = 0.0
-    for s in ("G", "H", "S"):
+    for s in ("G", "H", "S", "T"):
         if s in prev_state and s in curr_state:
-            freed = _sector_freed(prev_state[s], curr_state[s])
+            freed = _sector_freed(prev_state[s], curr_state[s], a)
         else:
             freed = 0.0
         freed_by_sec[s] = freed
         total += freed
-    
-    return freed_by_sec, total 
+
+    return freed_by_sec, total
+
+
+def second_pass_reallocate(model, lm, t_idx: int) -> None:
+    """Perform a *second-pass* allocation after updating unemployment.
+
+    This helper mutates the *model* in-place and should be called **after** the
+    first pass of production for the current step has been completed **and**
+    after *lm.step*(...) has been invoked.
+
+    Notes
+    -----
+    * The helper assumes that the *model* object implements the same public API
+      as :class:`~ftm.core.model.SimulateTakeOff` (namely the methods
+      *goods_production*, *hardware_rnd_production* and *software_rnd_production*
+      plus the *production* convenience wrapper).
+    * Capital and compute budgets are **not** adjusted during the second pass –
+      only labour inputs change.  This is consistent with the idea that capital
+      and compute budgets are set at the beginning of the year.
+    * If *second_pass_enabled* is False in the labour market parameters, this
+      function returns early without performing any reallocation.
+    """
+
+    # Check if second pass is enabled
+    if not lm.params.second_pass_enabled:
+        return
+
+    # 1) Shrink total labour by the unemployment stock -----------------------
+    if hasattr(lm, 'U'):
+        U = lm.U
+    elif hasattr(lm, 'unemployed_labour'):
+        U = lm.unemployed_labour
+    else:
+        print("[second-pass] Warning: Could not find unemployment stock, skipping second pass")
+        return
+
+    L_effective = max(0.0, model.labour[t_idx] - U)
+    print(f"[second-pass] t={model.index_to_time(t_idx):.2f} | U={U:.2e} | L_total: {model.labour[t_idx]:.2e} → {L_effective:.2e}")
+    model.labour[t_idx] = L_effective
+
+    # 2) Propagate the change to sub-budgets used inside production ----------
+    model.labour_goods[t_idx] = L_effective * model.frac_labour_goods[t_idx]
+    model.labour_hardware_rnd[t_idx] = L_effective * model.frac_labour_hardware_rnd[t_idx]
+    model.labour_software_rnd[t_idx] = L_effective * model.frac_labour_software_rnd[t_idx]
+
+    # 3) Re-run the sector production routines ------------------------------
+    print("[second-pass] Re-running production routines...")
+    model.goods_production(t_idx)
+    model.hardware_rnd_production(t_idx)
+    model.software_rnd_production(t_idx)
+    print("[second-pass] Done.") 
