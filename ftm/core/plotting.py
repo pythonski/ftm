@@ -21,9 +21,11 @@ def _ensure_unique_legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxes
 
 
 def plot_vlines(model, line_color='black'):
+  has_labeled = False
   rampup_start = model.timeline_metrics.get('rampup_start')
   if rampup_start is not None and not np.isnan(rampup_start):
     plt.axvline(rampup_start, linestyle='dotted', color='red', label='Wake up')
+    has_labeled = True
 
   rampup_mid = getattr(model, 'rampup_mid', None)
   if rampup_mid is not None:
@@ -32,9 +34,11 @@ def plot_vlines(model, line_color='black'):
 
   if not np.isnan(model.timeline_metrics['automation_gns_100%']):
     plt.axvline(model.timeline_metrics['automation_gns_100%'], linestyle='dashed', color=line_color, label='100% automation')
+    has_labeled = True
 
   if getattr(model, 'cooldown_start', None) is not None:
     plt.axvline(model.cooldown_start, linestyle='solid', color=line_color, label='Cool-down')
+    has_labeled = True
 
   try:
     auto20 = model.timeline_metrics.get('automation_gns_20%')
@@ -42,6 +46,7 @@ def plot_vlines(model, line_color='black'):
     auto20 = None
   if auto20 is not None and not np.isnan(auto20):
     plt.axvline(auto20, linestyle='-.', color=line_color, label='20% automation')
+    has_labeled = True
 
   if hasattr(model, 'shocks') and model.shocks:
     for shock in model.shocks:
@@ -50,6 +55,9 @@ def plot_vlines(model, line_color='black'):
       enabled = shock.get('enabled', False)
       if enabled and year is not None:
         plt.axvline(year, linestyle=':', color='purple', alpha=0.7, label=f'Shock: {name}')
+        has_labeled = True
+
+  return has_labeled
 
 
 def plot_model_metric(model, metric, plot_growth=False, new_figure=True, line_color='black', crop_after_full_automation=True, year_shift=0, t_cap=None):
@@ -94,8 +102,9 @@ def plot_model_metric(model, metric, plot_growth=False, new_figure=True, line_co
   plt.plot(x, y, color=line_color)
   plt.title(f"{metric} growth over time" if plot_growth else f"{metric} over time")
 
-  plot_vlines(model, line_color=line_color)
-  _ensure_unique_legend()
+  has_v = plot_vlines(model, line_color=line_color)
+  if has_v:
+    _ensure_unique_legend()
 
   if year_shift != 0:
     ax = plt.gca()
@@ -130,7 +139,7 @@ def plot_compute_decomposition(model, new_figure=True, crop_after_full_automatio
   plt.plot(model.timesteps[start_idx:end_idx], model.frac_compute_training[start_idx:end_idx]/model.frac_compute_training[reference_idx], label='Fraction global FLOP on training', color='red')
 
   plt.yscale('log')
-  plot_vlines(model)
+  has_v = plot_vlines(model)
 
   high = max(
     model.frac_compute_training[end_idx-1]/model.frac_compute_training[reference_idx],
@@ -147,7 +156,8 @@ def plot_compute_decomposition(model, new_figure=True, crop_after_full_automatio
   for oom in range(int(np.floor(np.log10(low))), int(np.ceil(np.log10(high)))):
     plt.axhline(10**oom, linestyle='dotted', color='black')
 
-  _ensure_unique_legend()
+  if has_v:
+    _ensure_unique_legend()
   if new_figure:
     plt.title("Compute increase decomposition")
     plt.tight_layout()
@@ -181,8 +191,9 @@ def plot_compute_decomposition_bioanchors_style(model, new_figure=True):
   plt.yscale('log')
   if hasattr(model, 'utils'):
     model.utils.draw_oom_lines()
-  plot_vlines(model)
-  _ensure_unique_legend()
+  has_v = plot_vlines(model)
+  if has_v:
+    _ensure_unique_legend()
   if new_figure:
     plt.title("Compute increase decomposition")
     plt.tight_layout()
@@ -316,8 +327,9 @@ def plot_fractional_inputs(model):
 
     ax = plt.gca()
     ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
-    plot_vlines(model)
-    _ensure_unique_legend(bbox_to_anchor=None, loc='best')
+    has_v = plot_vlines(model)
+    if has_v:
+      _ensure_unique_legend(bbox_to_anchor=None, loc='best')
 
   plt.suptitle('Fractional inputs')
 
@@ -353,8 +365,9 @@ def plot_fraction_paths_overlay(model, save_path=None, t_cap=None):
   ax = plt.gca()
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
 
-  plot_vlines(model)
-  _ensure_unique_legend()
+  has_v = plot_vlines(model)
+  if has_v:
+    _ensure_unique_legend()
   plt.tight_layout()
 
   if save_path is not None:
@@ -373,8 +386,9 @@ def plot_fraction_paths_overlay(model, save_path=None, t_cap=None):
       plt.title(f'{label} over time')
       ax = plt.gca()
       ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
-      plot_vlines(model)
-      _ensure_unique_legend()
+      has_v = plot_vlines(model)
+      if has_v:
+        _ensure_unique_legend()
       plt.tight_layout()
       filename = label.replace('→', '_to_').replace(' ', '_').lower()
       individual_save_path = os.path.join(folder_path, f'{filename}.png')
@@ -408,8 +422,9 @@ def plot_unemployment_rate(model, save_path=None, t_cap=None):
   ax = plt.gca()
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
 
-  plot_vlines(model)
-  _ensure_unique_legend()
+  has_v = plot_vlines(model)
+  if has_v:
+    _ensure_unique_legend()
   plt.tight_layout()
 
   if save_path is not None:

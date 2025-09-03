@@ -4,97 +4,16 @@
     if(!res.ok) throw new Error('GET ' + path + ' failed');
     return res.json();
   }
-  async function apiPost(base, path, body){
-    const res = await fetch(base + path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {})
-    });
-    if(!res.ok) throw new Error('POST ' + path + ' failed');
-    return res.json();
-  }
 
   function el(id){ return document.getElementById(id); }
 
-  async function fetchCsvText(url){
+  async function fetchText(url){
     const res = await fetch(url);
     if(!res.ok) throw new Error('GET ' + url + ' failed');
     return res.text();
   }
-  function parseCsv(text){
-    const lines = text.trim().split(/\r?\n/);
-    const headers = lines[0].split(',');
-    const rows = lines.slice(1).map(line => {
-      const parts = line.split(',');
-      const obj = {};
-      headers.forEach((h, i) => obj[h.trim()] = (parts[i] || '').trim());
-      return obj;
-    });
-    return { headers, rows };
-  }
 
-  // Helper utilities for tolerant CSV field access
-  function valueFromKeys(obj, keys){
-    for(const k of keys){
-      if(obj[k] !== undefined && obj[k] !== '') return obj[k];
-      // Try common normalized variants
-      const alt = (k || '').toString();
-      const alts = [alt, alt.toLowerCase(), alt.toUpperCase()];
-      for(const a of alts){ if(obj[a] !== undefined && obj[a] !== '') return obj[a]; }
-    }
-    return undefined;
-  }
-  function numberFromKeys(obj, keys){
-    const v = valueFromKeys(obj, keys);
-    if(v === undefined) return NaN;
-    let s = String(v).trim();
-    s = s.replace(/,/g, '');
-    s = s.replace(/%/g, '');
-    s = s.replace(/e\+/i,'e+').replace(/e\-/i,'e-');
-    if(s === '' || s.toLowerCase() === 'nan' || s.toLowerCase() === 'null') return NaN;
-    const n = Number(s);
-    return Number.isFinite(n) ? n : NaN;
-  }
-  function extractSeries(rows, xKeys, yKeys){
-    const x = [], y = [];
-    rows.forEach(r => {
-      const xv = numberFromKeys(r, xKeys);
-      const yv = numberFromKeys(r, yKeys);
-      if(Number.isFinite(xv) && Number.isFinite(yv)){
-        x.push(xv);
-        y.push(yv);
-      }
-    });
-    return { x, y };
-  }
-  function fractionToPercentIfLikely(values){
-    const nums = values.filter(v => Number.isFinite(v));
-    if(!nums.length) return values;
-    const max = Math.max(...nums);
-    const min = Math.min(...nums);
-    if(min >= 0 && max <= 1.5) return values.map(v => Number.isFinite(v) ? v * 100 : v);
-    return values;
-  }
-
-  // Scenario color support (match model overlay behavior)
-  let SCENARIO_COLORS = {}; // name -> color
-  async function loadScenarioColors(apiBase){
-    try{
-      const payload = await apiGet(apiBase, '/scenarios');
-      (payload.scenarios || []).forEach(s => {
-        if(s && typeof s.name === 'string' && s.color){
-          SCENARIO_COLORS[s.name] = s.color;
-        }
-      });
-    } catch(e){ /* ignore; colors will fallback */ }
-  }
-  function colorFor(name){
-    return SCENARIO_COLORS[name]; // may be undefined; Plotly will choose default
-  }
-
-  let resizeBound = false;
   function ensureLayout(){
-    // Create a 2x2 grid for plots if not present
     const grid = el('pysim-plots');
     if(grid) return grid;
     const root = el('pysim-dashboard');
@@ -124,28 +43,43 @@
       div.style.maxWidth = '440px';
       div.style.margin = '0 auto';
       div.style.border = '1px solid #eee';
+      div.style.display = 'flex';
+      div.style.flexDirection = 'column';
+      div.style.alignItems = 'center';
+      div.style.justifyContent = 'flex-start';
+
+      const h = document.createElement('div');
+      h.textContent = p.title;
+      h.style.fontWeight = '600';
+      h.style.fontSize = '14px';
+      h.style.padding = '6px 8px';
+      h.style.alignSelf = 'flex-start';
+      div.appendChild(h);
+
+      const img = document.createElement('img');
+      img.style.maxWidth = '100%';
+      img.style.height = 'auto';
+      img.style.display = 'block';
+      img.alt = p.title;
+      div.appendChild(img);
+
+      const caption = document.createElement('div');
+      caption.className = 'pysim-caption';
+      caption.style.fontSize = '12px';
+      caption.style.color = '#555';
+      caption.style.marginTop = '6px';
+      caption.style.alignSelf = 'flex-start';
+      div.appendChild(caption);
+
       container.appendChild(div);
     });
     root.appendChild(container);
 
     applyResponsiveGrid(container);
-    if(!resizeBound){
-      window.addEventListener('resize', () => {
-        const g = el('pysim-plots');
-        if(g){
-          applyResponsiveGrid(g);
-          try{
-            ['plot-gdp','plot-gwp','plot-automation','plot-training','plot-unemployment'].forEach(id => {
-              const node = el(id);
-              if(node && window.Plotly && Plotly.Plots && Plotly.Plots.resize){
-                Plotly.Plots.resize(node);
-              }
-            });
-          } catch(e){}
-        }
-      });
-      resizeBound = true;
-    }
+    window.addEventListener('resize', () => {
+      const g = el('pysim-plots');
+      if(g) applyResponsiveGrid(g);
+    });
     return container;
   }
 
@@ -154,82 +88,75 @@
     container.style.gridTemplateColumns = twoCols ? 'minmax(0, 1fr) minmax(0, 1fr)' : 'minmax(0, 1fr)';
   }
 
-  function resolveGdpPlotId(){
-    // Support either plot-gdp (new) or plot-gwp (legacy PHP)
-    if(el('plot-gdp')) return 'plot-gdp';
-    if(el('plot-gwp')) return 'plot-gwp';
-    return 'plot-gdp';
+  function setImage(divId, src, captionText){
+    const div = el(divId);
+    if(!div) return;
+    const img = div.querySelector('img');
+    const caption = div.querySelector('.pysim-caption');
+    if(img){
+      img.src = src;
+      img.style.visibility = 'visible';
+    }
+    if(caption){
+      caption.textContent = captionText || '';
+      caption.style.display = captionText ? 'block' : 'none';
+    }
   }
 
-  const layoutCommon = { xaxis: { title: 'Year' }, margin: { t: 30, r: 10, l: 50, b: 40 }, showlegend: true };
-
-  async function drawPlotsForJobs(apiBase, jobResults){
+  async function drawPngsForJobs(apiBase, jobs){
     ensureLayout();
-    const gdpId = resolveGdpPlotId();
 
-    // Fetch four CSVs per job, overlay traces across jobs
-    const byJob = await Promise.all(jobResults.map(async jr => {
-      const base = apiBase + '/results/' + jr.job_id;
-      const urls = {
-        gwp: base + '/gwp_data.csv',
-        training: base + '/largest_training_run_data.csv',
-        automation: base + '/automation_levels_data.csv',
-        unemployment: base + '/unemployment_data.csv'
-      };
-      const [gwp, training, automation, unemployment] = await Promise.all([
-        fetchCsvText(urls.gwp).then(parseCsv).catch(() => null),
-        fetchCsvText(urls.training).then(parseCsv).catch(() => null),
-        fetchCsvText(urls.automation).then(parseCsv).catch(() => null),
-        fetchCsvText(urls.unemployment).then(parseCsv).catch(() => null)
-      ]);
-      return { label: jr.label || jr.filename || jr.job_id, gwp, training, automation, unemployment };
-    }));
-
-    // Build traces (match model overlay: line width 2; colors by scenario if known)
-    const tracesGDP = [];
-    const tracesAutomationGoods = [];
-    const tracesTraining = [];
-    const tracesUnemployment = [];
-
-    byJob.forEach(({label, gwp, training, automation, unemployment}) => {
-      if(gwp){
-        const series = extractSeries(gwp.rows, ['Year','year','YEAR','Time','time','t'], ['GWP','GDP','gwp','gdp']);
-        if(series.x.length) tracesGDP.push({ x: series.x, y: series.y, type: 'scatter', mode: 'lines', name: label, line: { width: 2, color: colorFor(label) } });
-      }
-      if(automation){
-        const series = extractSeries(automation.rows, ['Year','year','YEAR','Time','time','t'], [
-          'Goods_Automation_Percent','goods_automation_percent','GoodsAutomationPercent','Automation_Goods_Percent','Goods_Automation','automation_goods_percent','Goods Automation','GoodsAutomation',
-          'Total_Automation_Percent','Overall_Automation_Percent','All_Automation_Percent','Weighted_Automation_Percent','Automation_Percent','Automation','Automation_Level','Automation Total Percent'
-        ]);
-        if(series.x.length){
-          const y = fractionToPercentIfLikely(series.y);
-          tracesAutomationGoods.push({ x: series.x, y, type: 'scatter', mode: 'lines', name: label + ' Goods', line: { width: 2, color: colorFor(label) } });
-        }
-      }
-      if(training){
-        const series = extractSeries(training.rows, ['Year','year','YEAR','Time','time','t'], [
-          'Largest_Training_Run','Largest_Training_Run_FLOP','Largest_Training_Run_FLOPs','largest_training_run','Largest_Training_Run_(FLOPs)','Largest_Training_Run_Flops'
-        ]);
-        if(series.x.length) tracesTraining.push({ x: series.x, y: series.y, type: 'scatter', mode: 'lines', name: label, line: { width: 2, color: colorFor(label) } });
-      }
-      if(unemployment){
-        const series = extractSeries(unemployment.rows, ['Year','year','YEAR','Time','time','t'], [
-          'Unemployment_Rate_Percent','unemployment_rate_percent','Unemployment_Rate','Unemployment','unemployment_percent','Unemployment_%','UnemploymentPercent','UnemploymentRatePercent'
-        ]);
-        if(series.x.length){
-          const y = fractionToPercentIfLikely(series.y);
-          tracesUnemployment.push({ x: series.x, y, type: 'scatter', mode: 'lines', name: label, line: { width: 2, color: colorFor(label) } });
-        }
-      }
+    // Attempt to fetch pre-rendered PNGs saved by the backend. We try multiple
+    // canonical filenames per panel to match server outputs.
+    const candidates = (jobId) => ({
+      gdp: [
+        `/results/${jobId}/gwp.png`,
+        `/results/${jobId}/gdp.png`
+      ],
+      automation: [
+        `/results/${jobId}/automation_levels.png`,
+        `/results/${jobId}/automation.png`
+      ],
+      training: [
+        `/results/${jobId}/largest_training_run.png`,
+        `/results/${jobId}/training.png`
+      ],
+      unemployment: [
+        `/results/${jobId}/unemployment.png`,
+        `/results/${jobId}/unemployment_rate.png`
+      ]
     });
 
-    Plotly.newPlot(gdpId, tracesGDP, Object.assign({ title: 'GDP (proxy)' }, layoutCommon), {displayModeBar:false, responsive:true});
-    Plotly.newPlot('plot-automation', tracesAutomationGoods, Object.assign({ title: 'Automation % (goods only)' }, layoutCommon), {displayModeBar:false, responsive:true});
-    Plotly.newPlot('plot-training', tracesTraining, Object.assign({ title: 'Largest run (FLOP)' }, layoutCommon), {displayModeBar:false, responsive:true});
-    Plotly.newPlot('plot-unemployment', tracesUnemployment, Object.assign({ title: 'Unemployment %' }, layoutCommon), {displayModeBar:false, responsive:true});
+    async function pickFirstAvailable(urls){
+      for(const u of urls){
+        try{
+          const res = await fetch(apiBase + u, { method: 'HEAD' });
+          if(res.ok) return apiBase + u + `?t=${Date.now()}`; // cache-bust
+        } catch(e){}
+      }
+      return '';
+    }
 
-    const container = el('pysim-plots');
-    if(container) applyResponsiveGrid(container);
+    // For multi-job uploads, we will show the first job's PNG in each panel
+    // and include a caption listing all scenario labels.
+    const labels = jobs.map(j => j.label || j.filename || j.job_id);
+    const captionText = labels.length > 1 ? ('Scenarios: ' + labels.join(', ')) : '';
+
+    // Use the first job that has images available for each panel
+    const chosen = { gdp: '', automation: '', training: '', unemployment: '' };
+    for(const job of jobs){
+      const cand = candidates(job.job_id);
+      if(!chosen.gdp) chosen.gdp = await pickFirstAvailable(cand.gdp);
+      if(!chosen.automation) chosen.automation = await pickFirstAvailable(cand.automation);
+      if(!chosen.training) chosen.training = await pickFirstAvailable(cand.training);
+      if(!chosen.unemployment) chosen.unemployment = await pickFirstAvailable(cand.unemployment);
+      if(chosen.gdp && chosen.automation && chosen.training && chosen.unemployment) break;
+    }
+
+    setImage('plot-gdp', chosen.gdp, captionText);
+    setImage('plot-automation', chosen.automation, captionText);
+    setImage('plot-training', chosen.training, captionText);
+    setImage('plot-unemployment', chosen.unemployment, captionText);
   }
 
   async function init(){
@@ -308,12 +235,6 @@
       }
     }
 
-    // Load scenario colors (if any) so overlays match model palette
-    await loadScenarioColors(apiBase);
-
-    // Optional: precomputed plots if available (no-op for new UI)
-    try{ await apiGet(apiBase, '/race/precomputed/list'); } catch(e){ }
-
     uploadBtn.addEventListener('click', async () => {
       statusPre.textContent = 'Uploading...';
       const files = Array.from(input.files || []);
@@ -356,7 +277,7 @@
           statusPre.textContent = 'Remaining: ' + pending.size + ' / ' + jobs.length;
           if(pending.size === 0){
             clearInterval(poll);
-            await drawPlotsForJobs(apiBase, jobs);
+            await drawPngsForJobs(apiBase, jobs);
             statusPre.textContent = 'All jobs completed.';
           }
         } catch(e){
