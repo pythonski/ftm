@@ -906,6 +906,11 @@ class SimulateTakeOff():
   def continue_simulation(self, t_idx):
     t_year = self.index_to_time(t_idx)
 
+    # Hard cap: stop at t_cap + 3 if provided
+    if hasattr(self, 't_cap') and self.t_cap is not None:
+      if t_year >= self.t_cap + 3:
+        return False
+
     if not self.dynamic_t_end:
       # Stop when the caller wants us to stop
       return t_year < self.t_end
@@ -2401,63 +2406,6 @@ class SimulateTakeOff():
     return plot_fractional_inputs(self)
 
   def plot_fraction_paths_overlay(self, save_path=None, t_cap=None):
-    from .plotting import plot_fraction_paths_overlay
-    return plot_fraction_paths_overlay(self, save_path, t_cap)
-
-  def plot_unemployment_rate(self, save_path=None, t_cap=None):
-    from .plotting import plot_unemployment_rate
-    return plot_unemployment_rate(self, save_path, t_cap)
-
-  def _param_value(self, param, t_idx, t_year):
-    """Return the value of a (potentially) time-varying parameter.
-
-    Supported formats for *param*:
-      • scalar (int/float) – interpreted as a constant value.
-      • callable – called with *t_year* and its return value is used.
-      • sequence (list/tuple/np.ndarray) – interpreted as one value per
-        simulation step starting from *t_start*.  If the simulation runs
-        longer than the provided sequence, the last element is repeated.
-      • dict – keys are calendar years and the value for the latest year
-        not greater than *t_year* is used (piece-wise constant).
-    """
-    # Constant scalar
-    if np.isscalar(param):
-      return param
-
-    # Callable – let the user compute the value on the fly
-    if callable(param):
-      return param(t_year)
-
-    # Sequence indexed by timestep
-    if isinstance(param, (list, tuple, np.ndarray)):
-      if t_idx < len(param):
-        return param[int(t_idx)]
-      # Past the end – keep the last value constant
-      return param[-1]
-
-    # Dict keyed by (calendar) year
-    if isinstance(param, dict):
-      if not param:
-        raise ValueError("Time-series parameter dictionary is empty")
-      years = sorted(param.keys())
-      for y in reversed(years):
-        if t_year >= y:
-          return param[y]
-      # If t_year precedes the earliest key, return the first value
-      return param[years[0]]
-
-    raise ValueError(f"Unsupported type for time-series parameter: {type(param)}")
-
-  @staticmethod
-  def replicator_step(F_prev, pi, kappa, dt, pi_clip=None):
-    from .replicator import replicator_step as _rep
-    return _rep(F_prev, pi, kappa, dt, pi_clip)
-
-  # -------------------------------------------------------------------------
-  # Inside allocate_fractional_inputs: replace fixed growth with replicator.
-  # -------------------------------------------------------------------------
-
-  def plot_fraction_paths_overlay(self, save_path=None, t_cap=None):
     """Plot all non-goods fractional allocation paths over time (replicator).
 
     Goods fractions are excluded; we overlay the following shares:
@@ -2485,9 +2433,18 @@ class SimulateTakeOff():
     # Use t_cap_overlays if available, otherwise use the passed t_cap
     effective_t_cap = getattr(self, 't_cap_overlays', None) if hasattr(self, 't_cap_overlays') and self.t_cap_overlays is not None else t_cap
 
-    # Apply effective_t_cap if specified
+    # Build final cap year = min(model.t_cap + 3, effective_t_cap, t_cap) where provided
+    cap_year = None
+    if hasattr(self, 't_cap') and self.t_cap is not None:
+      cap_year = self.t_cap + 3
     if effective_t_cap is not None:
-      idx_cap = min(self.time_to_index(effective_t_cap), self.t_idx)
+      cap_year = effective_t_cap if cap_year is None else min(cap_year, effective_t_cap)
+    if t_cap is not None:
+      cap_year = t_cap if cap_year is None else min(cap_year, t_cap)
+
+    # Apply cap if specified
+    if cap_year is not None:
+      idx_cap = min(self.time_to_index(cap_year), self.t_idx)
       x = self.timesteps[:idx_cap]
       series = {label: arr[:idx_cap] for label, arr in series.items()}
     else:
@@ -2561,5 +2518,54 @@ class SimulateTakeOff():
   def _apply_shock(self, shock):
     from .shocks import apply_shock as _apply_one
     return _apply_one(self, shock)
+
+  def plot_unemployment_rate(self, save_path=None, t_cap=None):
+    from .plotting import plot_unemployment_rate
+    return plot_unemployment_rate(self, save_path, t_cap)
+
+  def _param_value(self, param, t_idx, t_year):
+    """Return the value of a (potentially) time-varying parameter.
+
+    Supported formats for *param*:
+      • scalar (int/float) – interpreted as a constant value.
+      • callable – called with *t_year* and its return value is used.
+      • sequence (list/tuple/np.ndarray) – interpreted as one value per
+        simulation step starting from *t_start*.  If the simulation runs
+        longer than the provided sequence, the last element is repeated.
+      • dict – keys are calendar years and the value for the latest year
+        not greater than *t_year* is used (piece-wise constant).
+    """
+    # Constant scalar
+    if np.isscalar(param):
+      return param
+
+    # Callable – let the user compute the value on the fly
+    if callable(param):
+      return param(t_year)
+
+    # Sequence indexed by timestep
+    if isinstance(param, (list, tuple, np.ndarray)):
+      if t_idx < len(param):
+        return param[int(t_idx)]
+      # Past the end – keep the last value constant
+      return param[-1]
+
+    # Dict keyed by (calendar) year
+    if isinstance(param, dict):
+      if not param:
+        raise ValueError("Time-series parameter dictionary is empty")
+      years = sorted(param.keys())
+      for y in reversed(years):
+        if t_year >= y:
+          return param[y]
+      # If t_year precedes the earliest key, return the first value
+      return param[years[0]]
+
+    raise ValueError(f"Unsupported type for time-series parameter: {type(param)}")
+
+  @staticmethod
+  def replicator_step(F_prev, pi, kappa, dt, pi_clip=None):
+    from .replicator import replicator_step as _rep
+    return _rep(F_prev, pi, kappa, dt, pi_clip)
 
 

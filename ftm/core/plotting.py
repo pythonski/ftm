@@ -4,6 +4,22 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as _mticker
 
 
+def _ensure_unique_legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0):
+  ax = plt.gca()
+  handles, labels = ax.get_legend_handles_labels()
+  if not labels:
+    return
+  unique = {}
+  for h, l in zip(handles, labels):
+    if not l or l.startswith('_'):
+      continue
+    if l not in unique:
+      unique[l] = h
+  if not unique:
+    return
+  ax.legend(unique.values(), unique.keys(), bbox_to_anchor=bbox_to_anchor, loc=loc, borderaxespad=borderaxespad)
+
+
 def plot_vlines(model, line_color='black'):
   rampup_start = model.timeline_metrics.get('rampup_start')
   if rampup_start is not None and not np.isnan(rampup_start):
@@ -11,7 +27,8 @@ def plot_vlines(model, line_color='black'):
 
   rampup_mid = getattr(model, 'rampup_mid', None)
   if rampup_mid is not None:
-    plt.axvline(model.rampup_mid, linestyle='-.', color=line_color, label='20% automation')
+    # Draw the line but avoid duplicating the '20% automation' label here
+    plt.axvline(model.rampup_mid, linestyle='-.', color=line_color, label='_nolegend_')
 
   if not np.isnan(model.timeline_metrics['automation_gns_100%']):
     plt.axvline(model.timeline_metrics['automation_gns_100%'], linestyle='dashed', color=line_color, label='100% automation')
@@ -38,17 +55,31 @@ def plot_vlines(model, line_color='black'):
 def plot_model_metric(model, metric, plot_growth=False, new_figure=True, line_color='black', crop_after_full_automation=True, year_shift=0, t_cap=None):
   x = model.timesteps
 
+  # Enforce x-axis cap at t_cap + 3
+  cap_year = getattr(model, 't_cap', None)
+  if cap_year is not None:
+    cap_year = cap_year + 3
+    idx_cap_year = min(model.time_to_index(cap_year), model.t_idx)
+    x = x[:idx_cap_year]
+  
   if crop_after_full_automation:
     full_automation_year = model.timeline_metrics['automation_gns_100%']
     idx_end = min(model.time_to_index(full_automation_year+5), model.t_idx) \
               if not np.isnan(full_automation_year) and crop_after_full_automation else model.t_idx
+    # Also respect cap_year
+    if cap_year is not None:
+      idx_end = min(idx_end, idx_cap_year)
     x = x[:idx_end]
     y = getattr(model, metric)[:idx_end]
   else:
     y = getattr(model, metric)
+    if cap_year is not None:
+      y = y[:idx_cap_year]
 
   if t_cap is not None:
     idx_cap = min(model.time_to_index(t_cap), model.t_idx)
+    if cap_year is not None:
+      idx_cap = min(idx_cap, idx_cap_year)
     x = x[:idx_cap]
     y = y[:idx_cap]
 
@@ -64,6 +95,7 @@ def plot_model_metric(model, metric, plot_growth=False, new_figure=True, line_co
   plt.title(f"{metric} growth over time" if plot_growth else f"{metric} over time")
 
   plot_vlines(model, line_color=line_color)
+  _ensure_unique_legend()
 
   if year_shift != 0:
     ax = plt.gca()
@@ -85,6 +117,12 @@ def plot_compute_decomposition(model, new_figure=True, crop_after_full_automatio
     end_idx = min(model.time_to_index(t_cap), model.t_idx)
   else:
     end_idx = min(model.time_to_index(full_automation_year+5), model.t_idx) if not np.isnan(full_automation_year) and crop_after_full_automation else model.t_idx
+
+  # Enforce x-axis cap at t_cap + 3
+  cap_year = getattr(model, 't_cap', None)
+  if cap_year is not None:
+    cap_year = cap_year + 3
+    end_idx = min(end_idx, model.time_to_index(cap_year))
 
   plt.plot(model.timesteps[start_idx:end_idx], model.compute_investment[start_idx:end_idx]/model.compute_investment[reference_idx], label='$ on FLOP globally', color='blue')
   plt.plot(model.timesteps[start_idx:end_idx], model.hardware_performance[start_idx:end_idx]/model.hardware_performance[reference_idx], label='Hardware (FLOP/$)', color='orange')
@@ -109,9 +147,9 @@ def plot_compute_decomposition(model, new_figure=True, crop_after_full_automatio
   for oom in range(int(np.floor(np.log10(low))), int(np.ceil(np.log10(high)))):
     plt.axhline(10**oom, linestyle='dotted', color='black')
 
+  _ensure_unique_legend()
   if new_figure:
     plt.title("Compute increase decomposition")
-    plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
     plt.tight_layout()
 
   return {
@@ -128,16 +166,25 @@ def plot_compute_decomposition_bioanchors_style(model, new_figure=True):
   reference_idx = 0
   training_investment = model.compute_investment * model.frac_compute_training
 
-  plt.plot(model.timesteps, training_investment/training_investment[reference_idx], label='Training compute investment', color='purple')
-  plt.plot(model.timesteps, model.hardware_performance/model.hardware_performance[reference_idx], label='Hardware performance', color='orange')
-  plt.plot(model.timesteps, model.software/model.software[reference_idx], label='Software', color='green')
+  # Enforce x-axis cap at t_cap + 3
+  cap_year = getattr(model, 't_cap', None)
+  if cap_year is not None:
+    cap_year = cap_year + 3
+    idx_cap = min(model.time_to_index(cap_year), model.t_idx)
+  else:
+    idx_cap = model.t_idx
+
+  plt.plot(model.timesteps[:idx_cap], training_investment[:idx_cap]/training_investment[reference_idx], label='Training compute investment', color='purple')
+  plt.plot(model.timesteps[:idx_cap], model.hardware_performance[:idx_cap]/model.hardware_performance[reference_idx], label='Hardware performance', color='orange')
+  plt.plot(model.timesteps[:idx_cap], model.software[:idx_cap]/model.software[reference_idx], label='Software', color='green')
 
   plt.yscale('log')
   if hasattr(model, 'utils'):
     model.utils.draw_oom_lines()
+  plot_vlines(model)
+  _ensure_unique_legend()
   if new_figure:
     plt.title("Compute increase decomposition")
-    plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
     plt.tight_layout()
 
 
@@ -173,6 +220,12 @@ def get_summary_table(model):
     t = model.index_to_time(idx)
     t_end = t + 1
     idx_end = model.time_to_index(t_end)
+
+    # Enforce cap in summary slicing as well
+    cap_year = getattr(model, 't_cap', None)
+    if cap_year is not None:
+      cap_year = cap_year + 3
+      idx_end = min(idx_end, model.time_to_index(cap_year))
 
     if idx_end >= len(model.timesteps):
       diff = idx_end - (len(model.timesteps) - 1)
@@ -233,7 +286,13 @@ def plot_fractional_inputs(model):
     },
   }
 
-  agi_idx = model.time_to_index(model.timeline_metrics['automation_gns_100%'] + 5)
+  # Cap at t_cap + 3
+  cap_year = getattr(model, 't_cap', None)
+  if cap_year is not None:
+    cap_year = cap_year + 3
+    agi_idx = min(model.time_to_index(model.timeline_metrics['automation_gns_100%'] + 5), model.time_to_index(cap_year), model.t_idx)
+  else:
+    agi_idx = model.time_to_index(model.timeline_metrics['automation_gns_100%'] + 5)
 
   colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
   color_index = 0
@@ -257,7 +316,8 @@ def plot_fractional_inputs(model):
 
     ax = plt.gca()
     ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
-    plt.legend()
+    plot_vlines(model)
+    _ensure_unique_legend(bbox_to_anchor=None, loc='best')
 
   plt.suptitle('Fractional inputs')
 
@@ -272,10 +332,11 @@ def plot_fraction_paths_overlay(model, save_path=None, t_cap=None):
     'C→Training'       : model.frac_compute_training,
   }
 
-  effective_t_cap = getattr(model, 't_cap_overlays', None) if hasattr(model, 't_cap_overlays') and model.t_cap_overlays is not None else t_cap
-
-  if effective_t_cap is not None:
-    idx_cap = min(model.time_to_index(effective_t_cap), model.t_idx)
+  # Always cap at t_cap + 3 when available
+  cap_year = getattr(model, 't_cap', None)
+  if cap_year is not None:
+    cap_year = cap_year + 3
+    idx_cap = min(model.time_to_index(cap_year), model.t_idx)
     x = model.timesteps[:idx_cap]
     series = {label: arr[:idx_cap] for label, arr in series.items()}
   else:
@@ -293,7 +354,7 @@ def plot_fraction_paths_overlay(model, save_path=None, t_cap=None):
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
 
   plot_vlines(model)
-  plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+  _ensure_unique_legend()
   plt.tight_layout()
 
   if save_path is not None:
@@ -313,6 +374,7 @@ def plot_fraction_paths_overlay(model, save_path=None, t_cap=None):
       ax = plt.gca()
       ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
       plot_vlines(model)
+      _ensure_unique_legend()
       plt.tight_layout()
       filename = label.replace('→', '_to_').replace(' ', '_').lower()
       individual_save_path = os.path.join(folder_path, f'{filename}.png')
@@ -327,10 +389,11 @@ def plot_unemployment_rate(model, save_path=None, t_cap=None):
 
   plt.figure(figsize=(14, 8), dpi=80)
 
-  effective_t_cap = getattr(model, 't_cap_overlays', None) if hasattr(model, 't_cap_overlays') and model.t_cap_overlays is not None else t_cap
-
-  if effective_t_cap is not None:
-    idx_cap = min(model.time_to_index(effective_t_cap), model.t_idx)
+  # Always cap at t_cap + 3 when available
+  cap_year = getattr(model, 't_cap', None)
+  if cap_year is not None:
+    cap_year = cap_year + 3
+    idx_cap = min(model.time_to_index(cap_year), model.t_idx)
     x = model.timesteps[:idx_cap]
     u_rate = model.U[:idx_cap] / (model.labour[:idx_cap] + model.U[:idx_cap]) * 100
   else:
@@ -346,7 +409,7 @@ def plot_unemployment_rate(model, save_path=None, t_cap=None):
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
 
   plot_vlines(model)
-  plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+  _ensure_unique_legend()
   plt.tight_layout()
 
   if save_path is not None:

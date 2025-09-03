@@ -18,7 +18,6 @@ from ftm.core.model import SimulateTakeOff
 from ftm.core.utils import get_parameter_table, get_option
 from ftm.core.export import save_csv_data
 
-
 app = Flask(__name__)
 if _CORS_AVAILABLE:
   CORS(app)
@@ -47,6 +46,26 @@ def _jobs_dir() -> str:
 
 def _now_iso() -> str:
   return datetime.utcnow().isoformat() + 'Z'
+
+# Helper to start a simulation job
+
+def _start_job(overrides: Dict[str, Any], label: str = None) -> str:
+  job_id = uuid.uuid4().hex
+  with _jobs_lock:
+    _jobs[job_id] = {
+      'id': job_id,
+      'status': 'queued',
+      'created_at': _now_iso(),
+      'started_at': None,
+      'finished_at': None,
+      'output_dir': None,
+      'result_files': [],
+      'params': overrides,
+      'label': label,
+    }
+  t = Thread(target=_run_simulation_job, args=(job_id, overrides), daemon=True)
+  t.start()
+  return job_id
 
 
 # ----------------------------------------------------------------------------
@@ -234,23 +253,62 @@ def run():
   if not isinstance(overrides, dict):
     return jsonify({'error': 'params must be an object'}), 400
 
-  job_id = uuid.uuid4().hex
-  with _jobs_lock:
-    _jobs[job_id] = {
-      'id': job_id,
-      'status': 'queued',
-      'created_at': _now_iso(),
-      'started_at': None,
-      'finished_at': None,
-      'output_dir': None,
-      'result_files': [],
-      'params': overrides,
-    }
-
-  t = Thread(target=_run_simulation_job, args=(job_id, overrides), daemon=True)
-  t.start()
-
+  label = payload.get('label') if isinstance(payload.get('label'), str) else None
+  job_id = _start_job(overrides, label=label)
   return jsonify({'job_id': job_id})
+
+
+# ----------------------------------------------------------------------------
+# Upload endpoint: accept one or multiple JSON files and start jobs
+# ----------------------------------------------------------------------------
+@app.post('/upload')
+def upload():
+  if not request.files:
+    return jsonify({'error': 'no files uploaded; use multipart/form-data with one or more files[]'}), 400
+
+  files = request.files.getlist('files')
+  if not files:
+    # Fallback: if client didn't use the key 'files', accept all provided files
+    files = list(request.files.values())
+
+  accepted = []
+  errors = []
+
+  for f in files:
+    fname = f.filename or 'scenario.json'
+    try:
+      raw = f.read()
+      if isinstance(raw, (bytes, bytearray)):
+        data = json.loads(raw.decode('utf-8'))
+      else:
+        data = json.loads(raw)
+    except Exception as e:
+      errors.append({'filename': fname, 'error': f'failed to parse JSON: {str(e)}'})
+      continue
+
+    if isinstance(data, dict):
+      overrides = data.get('params') if isinstance(data.get('params'), dict) else data
+    else:
+      errors.append({'filename': fname, 'error': 'top-level JSON must be an object'})
+      continue
+
+    label = None
+    if isinstance(data, dict):
+      if isinstance(data.get('title'), str):
+        label = data.get('title')
+      else:
+        label = os.path.splitext(os.path.basename(fname))[0]
+
+    try:
+      job_id = _start_job(overrides, label=label)
+      accepted.append({'filename': fname, 'job_id': job_id, 'label': label})
+    except Exception as e:
+      errors.append({'filename': fname, 'error': str(e)})
+
+  if not accepted:
+    return jsonify({'error': 'no valid scenario files were accepted', 'errors': errors}), 400
+
+  return jsonify({'jobs': accepted, 'errors': errors})
 
 
 # ----------------------------------------------------------------------------
