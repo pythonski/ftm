@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# System deps (minimal)
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy project
+COPY . /app
+
+# Install API deps
+RUN pip install --no-cache-dir -r ftm/api/requirements.txt
+
+EXPOSE 8000
+
+ENV HOST=0.0.0.0 \
+    PORT=8000
+
+CMD ["python", "-m", "ftm.api.server"] 

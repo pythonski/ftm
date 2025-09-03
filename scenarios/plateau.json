@@ -68,7 +68,7 @@
       "enabled": true
     }
   ],
-  "unemployment_enabled": false,
+  "unemployment_enabled": true,
   "unemployment_type": "legacy",
   "unemployment_params": {
     "logistic_k": 15,

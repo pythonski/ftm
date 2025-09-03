@@ -2327,7 +2327,7 @@ class SimulateTakeOff():
       )
 
     # Time from powerful sub-AGI to AGI
-    self.takeoff_metrics['sub_agi_to_agi'] = self.agi_year - self.sub_agi_year if (self.agi_year is not None) else np.nan
+    self.takeoff_metrics['sub_agi_to_agi'] = self.agi_year - self.sub_agi_year if (self.agi_year is not None and self.sub_agi_year is not None) else np.nan
 
     # Years from "total cognitive output is 2X human cognitive output" to
     # "total cognitive output is 10X human cognitive output"
@@ -2339,17 +2339,25 @@ class SimulateTakeOff():
 
     # Time from 5% GWP growth to 20% GWP growth
     delta = int(1 / self.t_step)
-    self.gwp_growth = np.log(self.gwp[delta:self.t_idx] / self.gwp[:self.t_idx-delta])
-    self.takeoff_metrics["gwp_growth"] = \
-      self.length_between_thresholds(
-          self.gwp_growth > 0.05,
-          self.gwp_growth > 0.20,
-      )
+    if self.t_idx > delta:
+      self.gwp_growth = np.log(self.gwp[delta:self.t_idx] / self.gwp[:self.t_idx-delta])
+      self.takeoff_metrics["gwp_growth"] = \
+        self.length_between_thresholds(
+            self.gwp_growth > 0.05,
+            self.gwp_growth > 0.20,
+        )
+    else:
+      self.gwp_growth = np.array([])
+      self.takeoff_metrics["gwp_growth"] = np.nan
 
     # GWP doubling times
     self.compute_doubling_times()
 
   def compute_doubling_times(self):
+    if len(self.gwp) < 2 or self.gwp[0] <= 0 or self.gwp[1] <= 0:
+      self.doubling_times = []
+      return
+      
     self.doubling_times = [self.t_step / np.log2(self.gwp[1]/self.gwp[0])]
 
     if self.rampup_start is not None:
