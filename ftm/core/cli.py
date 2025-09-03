@@ -7,12 +7,13 @@ import plotly.graph_objects as go  # type: ignore
 
 from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
 from .model import SimulateTakeOff
-from .export import save_overlay_csv_data
+from .plotting_utils import save_overlay_csv_data
 from .plotting import (
   plot_model_metric,
   plot_vlines,
   plot_fraction_paths_overlay,
   plot_unemployment_rate,
+  _ensure_unique_legend,
 )
 
 
@@ -184,8 +185,8 @@ if __name__ == "__main__":
     plt.plot(x, y, label='GWP', color=plot_color)
     plt.yscale('log')
     plt.title('GWP over time')
-    plt.legend()
     plot_vlines(model)
+    _ensure_unique_legend()
     _shift_x()
     plt.savefig(os.path.join(plot_dir, 'gwp.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
@@ -206,9 +207,8 @@ if __name__ == "__main__":
     plt.ylabel('Percentage of tasks automated')
     plt.ylim(0, 100)
     plt.title('Automation percentage over time')
-    plt.gca().yaxis.set_major_locator(_mticker.MultipleLocator(5))
-    plt.legend()
     plot_vlines(model)
+    _ensure_unique_legend()
     _shift_x()
     plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
@@ -228,8 +228,8 @@ if __name__ == "__main__":
     plt.plot(x, y, label='Largest training run', color=plot_color)
     plt.yscale('log')
     plt.title('Largest training run over time')
-    plt.legend()
     plot_vlines(model)
+    _ensure_unique_legend()
     _shift_x()
     plt.savefig(os.path.join(plot_dir, 'largest_training_run.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
@@ -249,8 +249,8 @@ if __name__ == "__main__":
       plt.plot(x_lr_growth, y_lr_growth, color=plot_color, label='Largest training run growth')
       plt.title('Largest training run yearly growth rate')
       plt.ylabel('ln growth per year')
-      plt.legend()
       plot_vlines(model)
+      _ensure_unique_legend()
       _shift_x()
       plt.savefig(os.path.join(plot_dir, 'largest_training_run_growth.png'), dpi=300, bbox_inches='tight')
       plt.close('all')
@@ -269,8 +269,8 @@ if __name__ == "__main__":
       plt.plot(x_growth, y_growth, color=plot_color, label='GWP growth')
       plt.title('GWP yearly growth rate')
       plt.ylabel('ln growth per year')
-      plt.legend()
       plot_vlines(model)
+      _ensure_unique_legend()
       _shift_x()
       plt.savefig(os.path.join(plot_dir, 'gwp_growth.png'), dpi=300, bbox_inches='tight')
       plt.close('all')
@@ -287,8 +287,8 @@ if __name__ == "__main__":
       y = model.runtime_electricity_cost_real
     plt.plot(x, y, color='crimson', label='Runtime OPEX (2024 $)')
     plt.title('Runtime electricity costs over time')
-    plt.legend()
     plot_vlines(model)
+    _ensure_unique_legend()
     _shift_x()
     plt.savefig(os.path.join(plot_dir, 'runtime_opex.png'), dpi=300, bbox_inches='tight')
     plt.close('all')

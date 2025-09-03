@@ -2420,6 +2420,7 @@ class SimulateTakeOff():
     
     Also creates individual plots for each fraction in the same folder.
     """
+    from .plotting import _ensure_unique_legend
 
     series = {
       'K→Hardware R&D'   : self.frac_capital_hardware_rnd,
@@ -2464,7 +2465,7 @@ class SimulateTakeOff():
     ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
 
     self._plot_vlines()
-    plt.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+    _ensure_unique_legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
     plt.tight_layout()
 
     if save_path is not None:
@@ -2493,6 +2494,7 @@ class SimulateTakeOff():
         ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
         
         self._plot_vlines()
+        _ensure_unique_legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
         plt.tight_layout()
         
         # Create filename for individual plot

@@ -27,10 +27,14 @@ def plot_vlines(model, line_color='black'):
     plt.axvline(rampup_start, linestyle='dotted', color='red', label='Wake up')
     has_labeled = True
 
-  rampup_mid = getattr(model, 'rampup_mid', None)
-  if rampup_mid is not None:
-    # Draw the line but avoid duplicating the '20% automation' label here
-    plt.axvline(model.rampup_mid, linestyle='-.', color=line_color, label='_nolegend_')
+  # Use the consistent automation_gns_20% metric for the 20% automation line
+  try:
+    auto20 = model.timeline_metrics.get('automation_gns_20%')
+  except Exception:
+    auto20 = None
+  if auto20 is not None and not np.isnan(auto20):
+    plt.axvline(auto20, linestyle='-.', color=line_color, label='20% automation')
+    has_labeled = True
 
   if not np.isnan(model.timeline_metrics['automation_gns_100%']):
     plt.axvline(model.timeline_metrics['automation_gns_100%'], linestyle='dashed', color=line_color, label='100% automation')
@@ -38,14 +42,6 @@ def plot_vlines(model, line_color='black'):
 
   if getattr(model, 'cooldown_start', None) is not None:
     plt.axvline(model.cooldown_start, linestyle='solid', color=line_color, label='Cool-down')
-    has_labeled = True
-
-  try:
-    auto20 = model.timeline_metrics.get('automation_gns_20%')
-  except Exception:
-    auto20 = None
-  if auto20 is not None and not np.isnan(auto20):
-    plt.axvline(auto20, linestyle='-.', color=line_color, label='20% automation')
     has_labeled = True
 
   if hasattr(model, 'shocks') and model.shocks:
@@ -403,11 +399,10 @@ def plot_unemployment_rate(model, save_path=None, t_cap=None):
 
   plt.figure(figsize=(14, 8), dpi=80)
 
-  # Always cap at t_cap + 3 when available
-  cap_year = getattr(model, 't_cap', None)
-  if cap_year is not None:
-    cap_year = cap_year + 3
-    idx_cap = min(model.time_to_index(cap_year), model.t_idx)
+  # Respect the passed t_cap argument; fallback to model.t_cap
+  cap = t_cap if t_cap is not None else getattr(model, 't_cap', None)
+  if cap is not None:
+    idx_cap = min(model.time_to_index(cap), model.t_idx)
     x = model.timesteps[:idx_cap]
     u_rate = model.U[:idx_cap] / (model.labour[:idx_cap] + model.U[:idx_cap]) * 100
   else:
@@ -420,7 +415,13 @@ def plot_unemployment_rate(model, save_path=None, t_cap=None):
   plt.title('Unemployment Rate over time')
 
   ax = plt.gca()
+  # Match the year label shift used elsewhere (+3 years)
+  ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
   ax.xaxis.set_major_locator(_mticker.MultipleLocator(5))
+
+  # Enforce x-axis cap so vlines beyond the cap do not extend the range
+  if cap is not None and len(x) > 0:
+    ax.set_xlim(left=x[0], right=x[-1])
 
   has_v = plot_vlines(model)
   if has_v:
