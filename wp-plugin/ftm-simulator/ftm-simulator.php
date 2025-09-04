@@ -60,19 +60,34 @@ class FTM_Simulator_Plugin {
     wp_enqueue_script('ftm-sim-app');
     ob_start();
     ?>
+    <style>
+      .ftm-sim-container { max-width: 760px; margin: 0 auto; width: 100%; clear: both; }
+      .ftm-sim-container .ftm-sim-grid { display: grid; grid-template-columns: repeat(2, 360px); gap: 8px; }
+      .ftm-sim-container .ftm-card { width: 360px; height: 240px; border: 1px solid #ddd; background: #fafafa; padding: 6px; box-sizing: border-box; }
+      .ftm-sim-container .ftm-card img { width: 100%; height: 100%; object-fit: contain; display: none; background: #fff; }
+      .ftm-sim-container .ftm-title { margin-top: 4px; font-size: 12px; text-align: center; }
+      .ftm-sim-container .ftm-controls { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
+      .ftm-sim-container #ftm-sim-status { font-size: 12px; }
+      @media (max-width: 760px) {
+        .ftm-sim-container .ftm-sim-grid { grid-template-columns: 1fr; }
+        .ftm-sim-container .ftm-card { width: 100%; height: 220px; }
+      }
+    </style>
     <div class="ftm-sim-container">
-      <form id="ftm-sim-form">
-        <label>Upload parameters JSON:
-          <input type="file" name="file" id="ftm-sim-file" accept="application/json" required />
-        </label>
-        <button type="submit">Run simulation</button>
-      </form>
-      <div id="ftm-sim-status" style="margin-top:10px;"></div>
-      <div id="ftm-sim-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px;">
-        <div class="ftm-card"><img id="img-gwp" style="max-width:100%;display:none;" /><div class="ftm-title">GWP</div></div>
-        <div class="ftm-card"><img id="img-unemp" style="max-width:100%;display:none;" /><div class="ftm-title">Unemployment rate</div></div>
-        <div class="ftm-card"><img id="img-ltr" style="max-width:100%;display:none;" /><div class="ftm-title">Largest training run</div></div>
-        <div class="ftm-card"><img id="img-auto" style="max-width:100%;display:none;" /><div class="ftm-title">Automation levels</div></div>
+      <div id="ftm-sim-grid" class="ftm-sim-grid">
+        <div class="ftm-card"><img id="img-gwp" /><div class="ftm-title">GWP</div></div>
+        <div class="ftm-card"><img id="img-unemp" /><div class="ftm-title">Unemployment rate</div></div>
+        <div class="ftm-card"><img id="img-ltr" /><div class="ftm-title">Largest training run</div></div>
+        <div class="ftm-card"><img id="img-auto" /><div class="ftm-title">Automation levels</div></div>
+      </div>
+      <div class="ftm-controls">
+        <form id="ftm-sim-form">
+          <label>Upload parameters JSON:
+            <input type="file" name="file" id="ftm-sim-file" accept="application/json" required />
+          </label>
+          <button type="submit">Run simulation</button>
+        </form>
+        <div id="ftm-sim-status"></div>
       </div>
     </div>
     <?php
