@@ -1,0 +1,6 @@
+sudo docker ps -aq | xargs -r sudo docker rm -f
+sudo docker images -q | xargs -r sudo docker rmi -f
+sudo docker builder prune -af
+sudo docker system prune -af
+
+sudo docker build --network=host -t ftm-api .

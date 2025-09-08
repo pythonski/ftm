@@ -1,6 +1,6 @@
 import os
 import numpy as np
-import pandas as pd
+import pandas as pd  # type: ignore
 
 
 def save_csv_data(model, save_dir, t_cap=None):
@@ -161,5 +161,13 @@ def save_overlay_csv_data(models, save_dir, t_cap=None):
 
     unemployment_overlay_df = pd.DataFrame(unemployment_overlay_data)
     unemployment_overlay_df.to_csv(os.path.join(save_dir, 'unemployment_overlay_data.csv'), index=False)
+
+  # Write a combined overlay CSV containing all series in one file
+  combined_overlay_df = gwp_overlay_df.merge(training_run_overlay_df, on='Year') \
+    .merge(automation_overlay_df, on='Year') \
+    .merge(opex_overlay_df, on='Year')
+  if has_unemployment_models:
+    combined_overlay_df = combined_overlay_df.merge(unemployment_overlay_df, on='Year')
+  combined_overlay_df.to_csv(os.path.join(save_dir, 'combined_overlay_data.csv'), index=False)
 
   print(f"Overlay CSV files saved to: {save_dir}") 

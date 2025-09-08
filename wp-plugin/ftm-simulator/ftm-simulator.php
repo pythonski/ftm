@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: FTM Simulator
- * Description: Upload a JSON to run the dockerized FTM model via Flask API and display 2x2 grid of PNG outputs.
- * Version: 1.0.0
+ * Description: Display a 2x2 grid of interactive Plotly charts from the combined_overlay_data.csv with a scenario dropdown (All, Plateau, Big AI, Race, Take-off).
+ * Version: 2.0.0
  * Author: Your Name
  */
 
@@ -25,7 +25,7 @@ class FTM_Simulator_Plugin {
   public function register_settings() {
     register_setting('ftm_simulator_settings', self::OPTION_API_ENDPOINT);
     add_settings_section('ftm_simulator_main', 'FTM Simulator Settings', function(){
-      echo '<p>Configure the Flask API endpoint that runs the model.</p>';
+      echo '<p>Optionally configure an API endpoint (not required for Plotly CSV view).</p>';
     }, 'ftm_simulator');
     add_settings_field(self::OPTION_API_ENDPOINT, 'API Endpoint', array($this, 'field_api_endpoint'), 'ftm_simulator', 'ftm_simulator_main');
   }
@@ -49,10 +49,56 @@ class FTM_Simulator_Plugin {
   }
 
   public function enqueue_assets() {
-    wp_register_script('ftm-sim-app', plugins_url('js/app.js', __FILE__), array('jquery'), '1.0.0', true);
+    // Plotly.js
+    wp_enqueue_script('plotly', 'https://cdn.plot.ly/plotly-2.27.0.min.js', array(), '2.27.0', true);
+
+    // Our app
+    wp_register_script('ftm-sim-app', plugins_url('js/app.js', __FILE__), array('plotly'), '2.0.0', true);
+
+    // Load CSV contents from the repository path and expose to JS
+    $csv_path = realpath(dirname(__FILE__) . '/../../ftm/overlay_plots/combined_overlay_data.csv');
+    $csv_text = '';
+    if ($csv_path && file_exists($csv_path)) {
+      $csv_text = file_get_contents($csv_path);
+    }
+
+    // Load scenario defaults and JSONs
+    $scenarios_dir = realpath(dirname(__FILE__) . '/../../ftm/scenarios/');
+    $scenario_files = array(
+      'plateau' => 'plateau.json',
+      'big_ai' => 'baseline.json',
+      'race' => 'race.json',
+      'take_off' => 'aggro.json'
+    );
+    $scenario_defaults = array();
+    $scenario_jsons = array();
+    foreach ($scenario_files as $key => $file) {
+      $p = $scenarios_dir ? $scenarios_dir . DIRECTORY_SEPARATOR . $file : '';
+      $val = null;
+      if ($p && file_exists($p)) {
+        $content = file_get_contents($p);
+        $json = json_decode($content, true);
+        if (is_array($json)) {
+          $scenario_jsons[$key] = $json;
+          if (isset($json['full_automation_requirements_training'])) {
+            $val = $json['full_automation_requirements_training'];
+          }
+        }
+      }
+      $scenario_defaults[$key] = $val;
+    }
+
     wp_localize_script('ftm-sim-app', 'FTMSim', array(
-      'apiEndpoint' => esc_url_raw(get_option(self::OPTION_API_ENDPOINT, 'http://localhost:8000')),
-      'nonce' => wp_create_nonce('ftm-sim-nonce')
+      'csvText' => $csv_text,
+      'scenarios' => array(
+        array('value' => 'plateau', 'label' => 'Plateau'),
+        array('value' => 'big_ai', 'label' => 'Big AI'),
+        array('value' => 'race', 'label' => 'Race'),
+        array('value' => 'take_off', 'label' => 'Take-off')
+      ),
+      'scenarioDefaults' => $scenario_defaults,
+      'scenarioJsons' => $scenario_jsons,
+      'apiEndpoint' => esc_url_raw(get_option(self::OPTION_API_ENDPOINT, 'http://localhost:8000'))
     ));
   }
 
@@ -61,34 +107,60 @@ class FTM_Simulator_Plugin {
     ob_start();
     ?>
     <style>
-      .ftm-sim-container { max-width: 760px; margin: 0 auto; width: 100%; clear: both; }
-      .ftm-sim-container .ftm-sim-grid { display: grid; grid-template-columns: repeat(2, 360px); gap: 8px; }
-      .ftm-sim-container .ftm-card { width: 360px; height: 240px; border: 1px solid #ddd; background: #fafafa; padding: 6px; box-sizing: border-box; }
-      .ftm-sim-container .ftm-card img { width: 100%; height: 100%; object-fit: contain; display: none; background: #fff; }
-      .ftm-sim-container .ftm-title { margin-top: 4px; font-size: 12px; text-align: center; }
-      .ftm-sim-container .ftm-controls { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
-      .ftm-sim-container #ftm-sim-status { font-size: 12px; }
+      .ftm-sim-container { max-width: 900px; }
+      .ftm-sim-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+      .ftm-card { width: 100%; height: 320px; border: 1px solid #ddd; background: #fff; box-sizing: border-box; padding: 6px; }
+      .ftm-title { margin: 0 0 6px 0; font-size: 14px; font-weight: 600; }
+      .ftm-controls { margin: 12px 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      .ftm-select { padding: 6px 8px; }
+      .ftm-sliders { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+      .ftm-slider-row { display: grid; grid-template-columns: 220px 1fr 120px 180px 120px; align-items: center; gap: 10px; }
+      .ftm-slider-row label { font-weight: 600; }
+      input[type="range"].ftm-range { width: 100%; }
+      details.ftm-details { border: 1px solid #ddd; padding: 4px 8px; background: #fff; }
+      details.ftm-details > summary { cursor: pointer; list-style: none; }
+      .ftm-menu { margin-top: 6px; display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 6px 12px; }
+      .ftm-upload { display: inline-flex; align-items: center; gap: 8px; }
+      .ftm-name { width: 100%; max-width: 180px; }
+      .ftm-run { white-space: nowrap; }
       @media (max-width: 760px) {
-        .ftm-sim-container .ftm-sim-grid { grid-template-columns: 1fr; }
-        .ftm-sim-container .ftm-card { width: 100%; height: 220px; }
+        .ftm-card { height: 280px; }
+        .ftm-slider-row { grid-template-columns: 1fr; }
+        .ftm-menu { grid-template-columns: 1fr; }
       }
     </style>
     <div class="ftm-sim-container">
-      <div id="ftm-sim-grid" class="ftm-sim-grid">
-        <div class="ftm-card"><img id="img-gwp" /><div class="ftm-title">GWP</div></div>
-        <div class="ftm-card"><img id="img-unemp" /><div class="ftm-title">Unemployment rate</div></div>
-        <div class="ftm-card"><img id="img-ltr" /><div class="ftm-title">Largest training run</div></div>
-        <div class="ftm-card"><img id="img-auto" /><div class="ftm-title">Automation levels</div></div>
-      </div>
       <div class="ftm-controls">
-        <form id="ftm-sim-form">
-          <label>Upload parameters JSON:
-            <input type="file" name="file" id="ftm-sim-file" accept="application/json" required />
-          </label>
-          <button type="submit">Run simulation</button>
-        </form>
-        <div id="ftm-sim-status"></div>
+        <details id="ftm-scenario-details" class="ftm-details">
+          <summary id="ftm-scenario-summary">Select scenarios</summary>
+          <div id="ftm-scenario-options" class="ftm-menu"></div>
+        </details>
+        <div class="ftm-upload">
+          <label for="ftm-upload-json">Add scenario JSON:</label>
+          <input type="file" id="ftm-upload-json" accept="application/json" />
+          <button id="ftm-upload-btn" type="button">Add</button>
+        </div>
+        <div id="ftm-sim-status" style="font-size:12px;"></div>
       </div>
+      <div id="ftm-sim-grid" class="ftm-sim-grid">
+        <div class="ftm-card">
+          <div class="ftm-title">GWP</div>
+          <div id="plot-gwp" style="width:100%;height:calc(100% - 24px);"></div>
+        </div>
+        <div class="ftm-card">
+          <div class="ftm-title">Unemployment rate</div>
+          <div id="plot-unemp" style="width:100%;height:calc(100% - 24px);"></div>
+        </div>
+        <div class="ftm-card">
+          <div class="ftm-title">Largest training run</div>
+          <div id="plot-ltr" style="width:100%;height:calc(100% - 24px);"></div>
+        </div>
+        <div class="ftm-card">
+          <div class="ftm-title">Automation levels</div>
+          <div id="plot-auto" style="width:100%;height:calc(100% - 24px);"></div>
+        </div>
+      </div>
+      <div id="ftm-sliders" class="ftm-sliders"></div>
     </div>
     <?php
     return ob_get_clean();
