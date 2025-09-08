@@ -2,7 +2,7 @@
 /**
  * Plugin Name: FTM Simulator Dashboard
  * Description: Displays an interactive dashboard (Plotly) powered by a Flask API. Use shortcode [ftm_simulator].
- * Version: 0.1.0
+ * Version: 0.1.1
  * Author: FTM Team
  */
 
@@ -20,12 +20,16 @@ function ftm_simulator_enqueue_assets() {
         true
     );
 
-    // Our app script
+    // Our app script with cache-busting using file modification time
+    $app_js_url = plugins_url('js/app.js', __FILE__);
+    $app_js_path = plugin_dir_path(__FILE__) . 'js/app.js';
+    $app_js_ver = file_exists($app_js_path) ? filemtime($app_js_path) : '0.1.1';
+
     wp_register_script(
         'ftm-simulator-app',
-        plugins_url('js/app.js', __FILE__),
+        $app_js_url,
         array('plotly'),
-        '0.1.0',
+        $app_js_ver,
         true
     );
 
@@ -85,6 +89,11 @@ function ftm_simulator_shortcode($atts) {
         align-items: center;
         gap: 8px;
     }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-sliders-container {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
     </style>
 
     <div id="<?php echo esc_attr($wrapper_id); ?>" data-api-base="<?php echo esc_attr(esc_url_raw(apply_filters('ftm_simulator_api_base', 'http://127.0.0.1:5000'))); ?>">
@@ -103,6 +112,10 @@ function ftm_simulator_shortcode($atts) {
             <div class="ftm-plot" id="ftm-plot-automation"></div>
             <div class="ftm-plot" id="ftm-plot-ltr"></div>
             <div class="ftm-plot" id="ftm-plot-unemployment"></div>
+        </div>
+        <div class="ftm-sliders" style="margin-top:16px;">
+            <div style="font-weight:bold; margin-bottom:6px;">AGI training requirements</div>
+            <div id="ftm-sliders-container" class="ftm-sliders-container"></div>
         </div>
     </div>
     <?php

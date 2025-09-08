@@ -22,12 +22,21 @@ UPLOAD_DIR = os.environ.get("FTM_UPLOAD_DIR", os.path.join(REPO_ROOT, "uploads")
 # In-memory stores for simplicity
 PENDING_MODELS: Dict[str, Dict[str, Any]] = {}
 USER_SCENARIOS: Dict[str, Dict[str, Any]] = {}
+USER_SCENARIOS_META: Dict[str, Dict[str, Any]] = {}
 
 DEFAULT_SCENARIO_LABELS = {
     "plateau": "Plateau",
     "big_ai": "Big AI",
     "race": "Race",
     "take_off": "Take-Off",
+}
+
+# Defaults for slider central dot (from scenario JSONs)
+SCENARIO_TRAINING_REQ_DEFAULTS: Dict[str, float] = {
+    "plateau": 8e40,
+    "big_ai": 4e36,
+    "race": 2e36,
+    "take_off": 1e36,
 }
 
 METRIC_COLUMNS = {
@@ -83,10 +92,16 @@ def get_overlay_data():
         df = load_overlay_dataframe()
         years = df["Year"].tolist() if "Year" in df.columns else []
         scenarios = dataframe_to_scenarios(df)
+        # Build training req metadata for base scenarios
+        scenario_training_requirements = {
+            key: SCENARIO_TRAINING_REQ_DEFAULTS.get(key) for key in scenarios.keys()
+        }
         return jsonify({
             "years": years,
             "scenarios": scenarios,
             "user_scenarios": USER_SCENARIOS,
+            "scenario_training_requirements": scenario_training_requirements,
+            "user_training_requirements": {k: v.get("training_requirement") for k, v in USER_SCENARIOS_META.items()},
         })
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
@@ -173,12 +188,19 @@ def run_model():
     scenario = generate_user_scenario_from_params(title, params)
     USER_SCENARIOS[title] = scenario
 
-    return jsonify({"status": "ok", "title": title, "scenario": scenario})
+    training_req = None
+    try:
+        training_req = float(params.get("full_automation_requirements_training"))
+    except Exception:
+        training_req = None
+    USER_SCENARIOS_META[title] = {"training_requirement": training_req}
+
+    return jsonify({"status": "ok", "title": title, "scenario": scenario, "training_requirement": training_req})
 
 
 @app.get("/api/user_scenarios")
 def get_user_scenarios():
-    return jsonify({"user_scenarios": USER_SCENARIOS})
+    return jsonify({"user_scenarios": USER_SCENARIOS, "user_training_requirements": {k: v.get("training_requirement") for k, v in USER_SCENARIOS_META.items()}})
 
 
 if __name__ == "__main__":

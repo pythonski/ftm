@@ -13,11 +13,11 @@
       automation: document.getElementById('ftm-plot-automation'),
       ltr: document.getElementById('ftm-plot-ltr'),
       unemp: document.getElementById('ftm-plot-unemployment'),
-    }
+    },
+    slidersContainer: document.getElementById('ftm-sliders-container')
   };
 
   const PLOT_HEIGHT = 360;
-  // Ensure container elements have adequate height for visibility
   try {
     el.plots.gwp.style.height = PLOT_HEIGHT + 'px';
     el.plots.automation.style.height = PLOT_HEIGHT + 'px';
@@ -27,8 +27,10 @@
 
   const state = {
     years: [],
-    scenarios: {}, // default scenarios
-    userScenarios: {}, // user-added scenarios
+    scenarios: {},
+    userScenarios: {},
+    scenarioTrainingReqs: {},
+    userTrainingReqs: {},
     selectedScenarios: new Set(),
     pendingUpload: null,
     colorByScenario: {},
@@ -38,6 +40,14 @@
       '#bcbd22', '#17becf'
     ]
   };
+
+  function formatSci(x) {
+    // Represent values like 1e32, 2e33 etc.
+    if (!Number.isFinite(x) || x === 0) return String(x);
+    const exp = Math.floor(Math.log10(Math.abs(x)));
+    const coeff = (x / Math.pow(10, exp)).toFixed(0);
+    return `${coeff}e${exp}`;
+  }
 
   function assignColors() {
     const keys = Object.keys(state.scenarios).concat(Object.keys(state.userScenarios));
@@ -65,6 +75,7 @@
     input.addEventListener('change', () => {
       if (input.checked) state.selectedScenarios.add(key);
       else state.selectedScenarios.delete(key);
+      rebuildSliders();
       renderPlots();
     });
 
@@ -91,6 +102,94 @@
       const label = obj.label || key;
       const cb = createCheckbox(key, label);
       el.scenarioSelect.appendChild(cb);
+    }
+  }
+
+  function buildSliderRow(key, label, defaultValue) {
+    const color = state.colorByScenario[key] || '#000';
+    const row = document.createElement('div');
+    row.style.display = 'grid';
+    row.style.gridTemplateColumns = '140px 1fr 100px';
+    row.style.alignItems = 'center';
+    row.style.gap = '8px';
+
+    const name = document.createElement('div');
+    name.textContent = label;
+    name.style.color = color;
+
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    // We implement exponent ticks; slider value is the coefficient at the chosen exponent
+    // For simplicity, keep exponent fixed to 32..42 and vary coefficient 1..10 for each exp step.
+    slider.min = '0';
+    slider.max = String((42 - 32 + 1) * 10 - 1); // 11 exponents * 10 coefficients (1..10)
+    slider.step = '1';
+
+    // Map from slider index -> numeric value
+    function idxToValue(idx) {
+      const i = Number(idx);
+      const exp = 32 + Math.floor(i / 10);
+      const coeff = 1 + (i % 10); // 1..10
+      return coeff * Math.pow(10, exp);
+    }
+    function valueToIdx(val) {
+      const exp = Math.floor(Math.log10(val));
+      const coeff = Math.round(val / Math.pow(10, exp));
+      const expIdx = exp - 32;
+      const coeffIdx = Math.min(Math.max(coeff - 1, 0), 9);
+      return Math.min(Math.max(expIdx, 0), 10) * 10 + coeffIdx;
+    }
+
+    const initial = Number(defaultValue) || 1e36;
+    slider.value = String(valueToIdx(initial));
+
+    slider.style.appearance = 'none';
+    slider.style.height = '6px';
+    slider.style.borderRadius = '4px';
+    slider.style.background = '#ddd';
+    slider.style.outline = 'none';
+    slider.style.setProperty('--track-color', color);
+
+    // Label showing formatted value
+    const valueLabel = document.createElement('div');
+    valueLabel.style.textAlign = 'right';
+    valueLabel.style.minWidth = '80px';
+    const updateLabel = () => { valueLabel.textContent = formatSci(idxToValue(slider.value)); };
+    updateLabel();
+
+    slider.addEventListener('input', () => {
+      updateLabel();
+      // Potential hook: POST change to API to re-run model live (not requested now)
+    });
+
+    row.appendChild(name);
+    row.appendChild(slider);
+    row.appendChild(valueLabel);
+
+    // Colorize the thumb for WebKit (most browsers)
+    const style = document.createElement('style');
+    style.textContent = `
+      input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, var(--track-color), var(--track-color)); }
+      input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; background: var(--track-color); border-radius: 50%; margin-top: -4px; }
+      input[type="range"]::-moz-range-track { height: 6px; background: var(--track-color); }
+      input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; background: var(--track-color); border-radius: 50%; }
+    `;
+    row.appendChild(style);
+
+    return row;
+  }
+
+  function rebuildSliders() {
+    el.slidersContainer.innerHTML = '';
+    const all = Object.assign({}, state.scenarios, state.userScenarios);
+    const allMeta = Object.assign({}, state.scenarioTrainingReqs, state.userTrainingReqs);
+    for (const key of Array.from(state.selectedScenarios)) {
+      const data = all[key];
+      if (!data) continue;
+      const label = data.label || key;
+      const def = allMeta[key] || 1e36;
+      const row = buildSliderRow(key, label, def);
+      el.slidersContainer.appendChild(row);
     }
   }
 
@@ -203,18 +302,20 @@
     state.years = json.years || [];
     state.scenarios = json.scenarios || {};
     state.userScenarios = json.user_scenarios || {};
+    state.scenarioTrainingReqs = json.scenario_training_requirements || {};
+    state.userTrainingReqs = json.user_training_requirements || {};
 
     // Default select all base scenarios if first load
     if (state.selectedScenarios.size === 0) {
       const baseKeys = ['plateau', 'big_ai', 'race', 'take_off'];
       const present = Object.keys(state.scenarios);
       for (const k of baseKeys) if (present.includes(k)) state.selectedScenarios.add(k);
-      // Add any remaining scenarios
       for (const key of present) state.selectedScenarios.add(key);
     }
 
     assignColors();
     rebuildScenarioSelector();
+    rebuildSliders();
     renderPlots();
   }
 
@@ -238,7 +339,7 @@
     });
     if (!res.ok) throw new Error('Run failed');
     const json = await res.json();
-    return json; // {status, title, scenario}
+    return json; // {status, title, scenario, training_requirement}
   }
 
   // Wire upload & run
@@ -267,12 +368,12 @@
       const res = await runModel(state.pendingUpload.id);
       const key = res.title || `Scenario-${Date.now()}`;
       state.userScenarios[key] = Object.assign({}, res.scenario, { label: key });
+      if (res.training_requirement) state.userTrainingReqs[key] = res.training_requirement;
       assignColors();
-      // Add to selected scenarios by default
       state.selectedScenarios.add(key);
       rebuildScenarioSelector();
+      rebuildSliders();
       renderPlots();
-      // Reset controls
       state.pendingUpload = null;
       el.uploadInput.value = '';
       el.runBtn.textContent = 'Run';
