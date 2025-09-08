@@ -1,30 +1,34 @@
 # syntax=docker/dockerfile:1
-FROM python:3.10-slim
+FROM python:3.11-slim
 
-# Avoid interactive prompts during apt installs
-ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=on \
+    PIP_NO_CACHE_DIR=1
 
-# System deps for scientific Python
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    gfortran \
-    libopenblas-dev \
-    git \
-  && rm -rf /var/lib/apt/lists/*
-
-# Working directory
 WORKDIR /app
 
-# Copy the entire project first so pip can find the ftm package
-COPY . /app
+# System deps (if needed)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
 
-# Install Python deps and runtime
-RUN pip install --no-cache-dir --upgrade pip \
- && pip install --no-cache-dir . \
- && pip install --no-cache-dir flask flask-cors gunicorn plotly
+# Copy requirements and install
+COPY ftm/api/requirements.txt /app/requirements.txt
+RUN pip install -r /app/requirements.txt
 
-# Expose HTTP port
-EXPOSE 8000
+# Copy application code and data
+COPY ftm /app/ftm
 
-# Default command: Gunicorn serving the Flask app
-CMD ["gunicorn", "-w", "2", "-k", "gthread", "-b", "0.0.0.0:8000", "ftm.api.app:app"] 
+# Ensure uploads dir exists
+RUN mkdir -p /app/ftm/uploads
+
+# Expose port
+EXPOSE 5000
+
+ENV HOST=0.0.0.0 \
+    PORT=5000 \
+    FTM_OVERLAY_CSV=/app/ftm/overlay_plots/combined_overlay_data.csv \
+    FTM_UPLOAD_DIR=/app/ftm/uploads
+
+CMD ["python", "/app/ftm/api/server.py"] 

@@ -4,3 +4,4 @@ sudo docker builder prune -af
 sudo docker system prune -af
 
 sudo docker build --network=host -t ftm-api .
+sudo docker run --rm --network host ftm-api

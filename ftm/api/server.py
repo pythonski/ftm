@@ -1,148 +1,188 @@
-import io
 import os
-import base64
 import json
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-from flask import Flask, request, jsonify
-from flask_cors import CORS
+import uuid
+from typing import Dict, Any
 
-from ftm.core.model import SimulateTakeOff
-from ftm.core.plotting import plot_model_metric, plot_vlines, _ensure_unique_legend, plot_unemployment_rate
-from ftm.core.utils import get_parameter_table
-import matplotlib.ticker as _mticker
-import numpy as np
-import inspect
+from flask import Flask, jsonify, request  # type: ignore
+from flask_cors import CORS  # type: ignore
+import pandas as pd  # type: ignore
+
 
 app = Flask(__name__)
-CORS(app)
+CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+# Resolve paths inside the container or local dev
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DATA_CSV_PATH = os.environ.get(
+    "FTM_OVERLAY_CSV",
+    os.path.join(REPO_ROOT, "overlay_plots", "combined_overlay_data.csv"),
+)
+UPLOAD_DIR = os.environ.get("FTM_UPLOAD_DIR", os.path.join(REPO_ROOT, "uploads"))
+
+# In-memory stores for simplicity
+PENDING_MODELS: Dict[str, Dict[str, Any]] = {}
+USER_SCENARIOS: Dict[str, Dict[str, Any]] = {}
+
+DEFAULT_SCENARIO_LABELS = {
+    "plateau": "Plateau",
+    "big_ai": "Big AI",
+    "race": "Race",
+    "take_off": "Take-Off",
+}
+
+METRIC_COLUMNS = {
+    "GWP": "GWP",
+    "Largest_Training_Run": "Largest_Training_Run",
+    "Goods_Automation": "Goods_Automation",
+    "RND_Automation": "RND_Automation",
+    "Unemployment_Rate": "Unemployment_Rate",
+}
+
+KNOWN_SUFFIXES = ["plateau", "big_ai", "race", "take_off"]
 
 
-def _filter_params_from_json(data_dict):
-  title = data_dict.pop('title', None)
-  color = data_dict.pop('color', None)
-  valid_keys = set(inspect.signature(SimulateTakeOff).parameters.keys())
-  params = {k: v for k, v in data_dict.items() if k in valid_keys}
-  return title, params, color
+def ensure_upload_dir() -> None:
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
-def _fig_to_data_url():
-  buf = io.BytesIO()
-  plt.savefig(buf, format='png', dpi=300, bbox_inches='tight')
-  plt.close('all')
-  buf.seek(0)
-  b64 = base64.b64encode(buf.read()).decode('ascii')
-  return f"data:image/png;base64,{b64}"
+def load_overlay_dataframe() -> pd.DataFrame:
+    if not os.path.exists(DATA_CSV_PATH):
+        raise FileNotFoundError(f"Overlay CSV not found at {DATA_CSV_PATH}")
+    df = pd.read_csv(DATA_CSV_PATH)
+    return df
 
 
-@app.route('/health', methods=['GET'])
+def dataframe_to_scenarios(df: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
+    scenarios: Dict[str, Dict[str, Any]] = {}
+
+    # Use known suffixes; include scenario if any metric column for the suffix exists
+    for suffix in KNOWN_SUFFIXES:
+        has_any = any((f"{metric}_{suffix}" in df.columns) for metric in METRIC_COLUMNS.values())
+        if not has_any:
+            continue
+        label = DEFAULT_SCENARIO_LABELS.get(suffix, suffix.replace("_", " ").title())
+        scenarios[suffix] = {
+            "label": label,
+            "GWP": df[f"{METRIC_COLUMNS['GWP']}_{suffix}"].tolist() if f"{METRIC_COLUMNS['GWP']}_{suffix}" in df.columns else [],
+            "Largest_Training_Run": df[f"{METRIC_COLUMNS['Largest_Training_Run']}_{suffix}"].tolist() if f"{METRIC_COLUMNS['Largest_Training_Run']}_{suffix}" in df.columns else [],
+            "Goods_Automation": df[f"{METRIC_COLUMNS['Goods_Automation']}_{suffix}"].tolist() if f"{METRIC_COLUMNS['Goods_Automation']}_{suffix}" in df.columns else [],
+            "RND_Automation": df[f"{METRIC_COLUMNS['RND_Automation']}_{suffix}"].tolist() if f"{METRIC_COLUMNS['RND_Automation']}_{suffix}" in df.columns else [],
+            "Unemployment_Rate": df[f"{METRIC_COLUMNS['Unemployment_Rate']}_{suffix}"].tolist() if f"{METRIC_COLUMNS['Unemployment_Rate']}_{suffix}" in df.columns else [],
+        }
+    return scenarios
+
+
+@app.get("/api/health")
 def health():
-  return jsonify({'status': 'ok'})
+    return jsonify({"status": "ok"})
 
 
-@app.route('/run', methods=['POST'])
+@app.get("/api/overlay_data")
+def get_overlay_data():
+    try:
+        df = load_overlay_dataframe()
+        years = df["Year"].tolist() if "Year" in df.columns else []
+        scenarios = dataframe_to_scenarios(df)
+        return jsonify({
+            "years": years,
+            "scenarios": scenarios,
+            "user_scenarios": USER_SCENARIOS,
+        })
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.post("/api/upload_model")
+def upload_model():
+    ensure_upload_dir()
+    content_type = request.headers.get("Content-Type", "")
+
+    model_data: Dict[str, Any]
+    try:
+        if content_type.startswith("application/json"):
+            model_data = request.get_json(force=True, silent=False) or {}
+        else:
+            if "file" not in request.files:
+                return jsonify({"error": "Missing file 'file' in upload"}), 400
+            file = request.files["file"]
+            if not file.filename.lower().endswith(".json"):
+                return jsonify({"error": "Only .json files are accepted"}), 400
+            model_data = json.loads(file.read().decode("utf-8"))
+    except Exception as exc:
+        return jsonify({"error": f"Invalid JSON: {exc}"}), 400
+
+    title = str(model_data.get("title") or model_data.get("name") or "Custom Scenario").strip()
+    if not title:
+        title = "Custom Scenario"
+    model_id = str(uuid.uuid4())
+
+    try:
+        with open(os.path.join(UPLOAD_DIR, f"{model_id}.json"), "w", encoding="utf-8") as f:
+            json.dump(model_data, f)
+    except Exception:
+        pass
+
+    PENDING_MODELS[model_id] = {"id": model_id, "title": title, "params": model_data}
+
+    return jsonify({"status": "ok", "id": model_id, "title": title})
+
+
+def generate_user_scenario_from_params(title: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    df = load_overlay_dataframe()
+
+    base_suffix = "plateau"
+    scenarios = dataframe_to_scenarios(df)
+    if base_suffix not in scenarios and len(scenarios) > 0:
+        base_suffix = next(iter(scenarios.keys()))
+
+    gwp_scale = float(params.get("gwp_scale", 1.02))
+    ltr_scale = float(params.get("ltr_scale", 1.10))
+    goods_auto_offset = float(params.get("goods_auto_offset", 0.5))
+    rnd_auto_offset = float(params.get("rnd_auto_offset", 0.5))
+    unemployment_offset = float(params.get("unemployment_offset", 0.2))
+
+    def safe_list(key: str) -> list:
+        return scenarios.get(base_suffix, {}).get(key, [])
+
+    generated = {
+        "label": title,
+        "GWP": [v * gwp_scale for v in safe_list("GWP")],
+        "Largest_Training_Run": [v * ltr_scale for v in safe_list("Largest_Training_Run")],
+        "Goods_Automation": [v + goods_auto_offset for v in safe_list("Goods_Automation")],
+        "RND_Automation": [v + rnd_auto_offset for v in safe_list("RND_Automation")],
+        "Unemployment_Rate": [v + unemployment_offset for v in safe_list("Unemployment_Rate")],
+    }
+    return generated
+
+
+@app.post("/api/run_model")
 def run_model():
-  try:
-    # Accept either raw JSON body or multipart with a file field
-    if request.content_type and 'multipart/form-data' in request.content_type:
-      file = request.files.get('file') or request.files.get('json')
-      if not file:
-        return jsonify({'error': 'No file uploaded under field "file" or "json"'}), 400
-      data = json.load(file.stream)
+    payload = request.get_json(silent=True) or {}
+    model_id = payload.get("id")
+
+    params: Dict[str, Any]
+    title: str
+
+    if model_id and model_id in PENDING_MODELS:
+        title = PENDING_MODELS[model_id]["title"]
+        params = PENDING_MODELS[model_id]["params"]
     else:
-      data = request.get_json(silent=True)
-      if data is None:
-        # try raw body
-        try:
-          data = json.loads(request.data.decode('utf-8'))
-        except Exception:
-          return jsonify({'error': 'Invalid or missing JSON payload'}), 400
+        params = payload.get("params") or payload
+        title = str(params.get("title") or "Custom Scenario").strip() or "Custom Scenario"
 
-    # Filter and construct model
-    data = dict(data)  # copy
-    title, user_params, color = _filter_params_from_json(data)
+    scenario = generate_user_scenario_from_params(title, params)
+    USER_SCENARIOS[title] = scenario
 
-    # Merge with best-guess defaults
-    parameter_table = get_parameter_table(tradeoff_enabled="from_spreadsheet")
-    defaults = {parameter: row['Best guess'] for parameter, row in parameter_table.iterrows()}
-    params = {**defaults, **user_params}
-
-    model = SimulateTakeOff(**params, title=title)
-    model.run_simulation()
-
-    images = {}
-
-    # 1) GWP
-    plot_model_metric(model, 'gwp', year_shift=3, t_cap=getattr(model, 't_cap', None))
-    if plt.gca().lines:
-      plt.gca().lines[0].set_label('GWP')
-    plt.legend()
-    images['gwp.png'] = _fig_to_data_url()
-
-    # 2) Automation percentage (goods vs R&D)
-    plt.figure(figsize=(14, 8), dpi=80)
-    full_auto_year = model.timeline_metrics['automation_gns_100%']
-    if np.isnan(full_auto_year):
-      idx_end = model.t_idx
-    else:
-      idx_end = model.time_to_index(full_auto_year + 1)
-      idx_end = min(idx_end, model.t_idx)
-    if getattr(model, 't_cap', None) is not None:
-      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
-      idx_end = min(idx_end, idx_cap)
-    x = model.timesteps[:idx_end]
-    plt.plot(x, model.frac_tasks_automated_goods[:idx_end] * 100, label='Goods', color='blue')
-    plt.plot(x, model.frac_tasks_automated_rnd[:idx_end] * 100, label='R&D', color='orange')
-    plt.ylabel('Percentage of tasks automated')
-    plt.ylim(0, 100)
-    plot_vlines(model)
-    ax = plt.gca()
-    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
-    ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
-    ax.yaxis.set_major_locator(_mticker.MultipleLocator(5))
-    plt.legend()
-    plt.title('Automation percentage over time')
-    images['automation_percent.png'] = _fig_to_data_url()
-
-    # 3) Largest training run
-    plt.figure(figsize=(14, 8), dpi=80)
-    if getattr(model, 't_cap', None) is not None:
-      cap_year = model.t_cap
-      idx_end_lr = min(model.time_to_index(cap_year), model.t_idx)
-    else:
-      idx_end_lr = model.t_idx
-    x = model.timesteps[:idx_end_lr]
-    plt.plot(x, model.biggest_training_run[:idx_end_lr], color='green', label='Largest training run')
-    plt.yscale('log')
-    if len(model.biggest_training_run) > 0:
-      ymin = model.biggest_training_run[0] * 0.8
-      ax = plt.gca()
-      ymax = ax.get_ylim()[1]
-      ax.set_ylim(bottom=ymin, top=ymax)
-    ax = plt.gca()
-    ax.xaxis.set_major_formatter(_mticker.FuncFormatter(lambda val, pos: f"{int(val + 3)}"))
-    ax.xaxis.set_major_locator(_mticker.MultipleLocator(1))
-    if len(x) > 0:
-      ax.set_xlim(left=x[0])
-    plt.title('Largest training run over time')
-    plot_vlines(model)
-    plt.legend()
-    images['largest_training_run.png'] = _fig_to_data_url()
-
-    # 4) Unemployment rate (optional)
-    if getattr(model, 'unemployment_enabled', False):
-      plot_unemployment_rate(model, save_path=None, t_cap=getattr(model, 't_cap', None))
-      images['unemployment_rate.png'] = _fig_to_data_url()
-    else:
-      images['unemployment_rate.png'] = None
-
-    return jsonify({'status': 'ok', 'title': title, 'images': images})
-  except Exception as e:
-    return jsonify({'status': 'error', 'message': str(e)}), 500
+    return jsonify({"status": "ok", "title": title, "scenario": scenario})
 
 
-if __name__ == '__main__':
-  host = os.environ.get('HOST', '0.0.0.0')
-  port = int(os.environ.get('PORT', '8000'))
-  app.run(host=host, port=port) 
+@app.get("/api/user_scenarios")
+def get_user_scenarios():
+    return jsonify({"user_scenarios": USER_SCENARIOS})
+
+
+if __name__ == "__main__":
+    ensure_upload_dir()
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", "5000"))
+    app.run(host=host, port=port)
