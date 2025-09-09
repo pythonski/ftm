@@ -94,6 +94,54 @@ function ftm_simulator_shortcode($atts) {
         flex-direction: column;
         gap: 8px;
     }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-sliders-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        position: relative;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-help {
+        display: inline-flex;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 1px solid #999;
+        color: #555;
+        font-weight: bold;
+        font-size: 12px;
+        align-items: center;
+        justify-content: center;
+        cursor: help;
+        user-select: none;
+        background: #fff;
+        position: relative;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-tooltip {
+        position: absolute;
+        top: calc(100% + 8px);
+        left: 0;
+        z-index: 1000;
+        width: 540px;
+        max-width: min(92vw, 540px);
+        padding: 12px 14px;
+        background: #ffffff;
+        border: 1px solid #e0e0e0;
+        border-radius: 8px;
+        box-shadow: 0 6px 18px rgba(0,0,0,0.12);
+        opacity: 0;
+        visibility: hidden;
+        transform: translateY(-4px);
+        transition: opacity 140ms ease, transform 140ms ease, visibility 140ms;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-help:hover .ftm-tooltip,
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-help:focus .ftm-tooltip {
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-tooltip p { margin: 0 0 8px 0; line-height: 1.35; }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-tooltip p:last-child { margin-bottom: 0; }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-tooltip strong { font-weight: normal; }
     </style>
 
     <div id="<?php echo esc_attr($wrapper_id); ?>" data-api-base="<?php echo esc_attr(esc_url_raw(apply_filters('ftm_simulator_api_base', 'http://127.0.0.1:5000'))); ?>">
@@ -114,7 +162,15 @@ function ftm_simulator_shortcode($atts) {
             <div class="ftm-plot" id="ftm-plot-unemployment"></div>
         </div>
         <div class="ftm-sliders" style="margin-top:16px;">
-            <div style="font-weight:bold; margin-bottom:6px;">AGI training requirements</div>
+            <div class="ftm-sliders-title" style="font-weight:bold; margin-bottom:6px;">
+                Model parameters
+                <span class="ftm-help" tabindex="0">?
+                    <div class="ftm-tooltip" role="tooltip">
+                        <p>These parameters control key aspects of the AI development model. AGI training requirements determine how much compute is needed to train a system that can fully automate human-level thinking. Runtime requirements control how much compute the trained system needs to operate.</p>
+                        <p>FLOP gaps represent efficiency improvements in using compute for training vs runtime tasks. Hardware and software returns determine how quickly these capabilities improve with R&D investment. Data production curvature affects how efficiently new training data can be generated.</p>
+                    </div>
+                </span>
+            </div>
             <div id="ftm-sliders-container" class="ftm-sliders-container"></div>
         </div>
     </div>

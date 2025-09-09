@@ -31,12 +31,44 @@ DEFAULT_SCENARIO_LABELS = {
     "take_off": "Take-Off",
 }
 
-# Defaults for slider central dot (from scenario JSONs)
-SCENARIO_TRAINING_REQ_DEFAULTS: Dict[str, float] = {
-    "plateau": 8e40,
-    "big_ai": 4e36,
-    "race": 2e36,
-    "take_off": 1e36,
+# Defaults for sliders (from scenario JSONs)
+SCENARIO_PARAM_DEFAULTS: Dict[str, Dict[str, float]] = {
+    "plateau": {
+        "full_automation_requirements_training": 8e40,
+        "full_automation_requirements_runtime": 1e20,
+        "flop_gap_training": 1e10,
+        "flop_gap_runtime": 100,
+        "hardware_returns": 2.5,
+        "software_returns": 0.6,
+        "gamma_data": 0.5,
+    },
+    "big_ai": {
+        "full_automation_requirements_training": 4e36,
+        "full_automation_requirements_runtime": 1.6e18,
+        "flop_gap_training": 1e8,
+        "flop_gap_runtime": 10,
+        "hardware_returns": 4.5,
+        "software_returns": 1.8,
+        "gamma_data": 0.5,
+    },
+    "race": {
+        "full_automation_requirements_training": 2e36,
+        "full_automation_requirements_runtime": 1e17,
+        "flop_gap_training": 1e8,
+        "flop_gap_runtime": 10,
+        "hardware_returns": 4.5,
+        "software_returns": 1.8,
+        "gamma_data": 0.35,
+    },
+    "take_off": {
+        "full_automation_requirements_training": 1e36,
+        "full_automation_requirements_runtime": 1e17,
+        "flop_gap_training": 1e8,
+        "flop_gap_runtime": 10,
+        "hardware_returns": 5,
+        "software_returns": 3.25,
+        "gamma_data": 0.2,
+    },
 }
 
 METRIC_COLUMNS = {
@@ -92,16 +124,16 @@ def get_overlay_data():
         df = load_overlay_dataframe()
         years = df["Year"].tolist() if "Year" in df.columns else []
         scenarios = dataframe_to_scenarios(df)
-        # Build training req metadata for base scenarios
-        scenario_training_requirements = {
-            key: SCENARIO_TRAINING_REQ_DEFAULTS.get(key) for key in scenarios.keys()
+        # Build parameter metadata for base scenarios
+        scenario_parameters = {
+            key: SCENARIO_PARAM_DEFAULTS.get(key, {}) for key in scenarios.keys()
         }
         return jsonify({
             "years": years,
             "scenarios": scenarios,
             "user_scenarios": USER_SCENARIOS,
-            "scenario_training_requirements": scenario_training_requirements,
-            "user_training_requirements": {k: v.get("training_requirement") for k, v in USER_SCENARIOS_META.items()},
+            "scenario_parameters": scenario_parameters,
+            "user_parameters": {k: v.get("parameters", {}) for k, v in USER_SCENARIOS_META.items()},
         })
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
@@ -188,19 +220,29 @@ def run_model():
     scenario = generate_user_scenario_from_params(title, params)
     USER_SCENARIOS[title] = scenario
 
-    training_req = None
-    try:
-        training_req = float(params.get("full_automation_requirements_training"))
-    except Exception:
-        training_req = None
-    USER_SCENARIOS_META[title] = {"training_requirement": training_req}
+    # Extract relevant parameters for sliders
+    extracted_params = {}
+    param_keys = [
+        "full_automation_requirements_training", "full_automation_requirements_runtime",
+        "flop_gap_training", "flop_gap_runtime", "hardware_returns", "software_returns", "gamma_data"
+    ]
+    for key in param_keys:
+        try:
+            extracted_params[key] = float(params.get(key))
+        except (TypeError, ValueError):
+            pass
 
-    return jsonify({"status": "ok", "title": title, "scenario": scenario, "training_requirement": training_req})
+    USER_SCENARIOS_META[title] = {"parameters": extracted_params}
+
+    return jsonify({"status": "ok", "title": title, "scenario": scenario, "parameters": extracted_params})
 
 
 @app.get("/api/user_scenarios")
 def get_user_scenarios():
-    return jsonify({"user_scenarios": USER_SCENARIOS, "user_training_requirements": {k: v.get("training_requirement") for k, v in USER_SCENARIOS_META.items()}})
+    return jsonify({
+        "user_scenarios": USER_SCENARIOS, 
+        "user_parameters": {k: v.get("parameters", {}) for k, v in USER_SCENARIOS_META.items()}
+    })
 
 
 if __name__ == "__main__":

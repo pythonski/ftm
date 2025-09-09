@@ -52,6 +52,11 @@ if __name__ == "__main__":
 
       effective_t_cap = t_cap_overlays if t_cap_overlays is not None else getattr(models[0][1], 't_cap', None) if models else None
 
+      # Build a consistent color map for scenarios (used across all overlay charts)
+      scenario_color_map = {}
+      for idx, (name, _m, color) in enumerate(models):
+        scenario_color_map[name] = color if color is not None else colors[idx % len(colors)]
+
       fig = go.Figure()
       for idx, (name, m, color) in enumerate(models):
         if effective_t_cap is not None:
@@ -61,7 +66,7 @@ if __name__ == "__main__":
         else:
           x = m.timesteps
           y = m.gwp
-        plot_color = color if color is not None else colors[idx % len(colors)]
+        plot_color = scenario_color_map[name]
         x_shifted = x + _YEAR_SHIFT
         fig.add_trace(go.Scatter(x=x_shifted, y=y, mode='lines', name=name,
                                  line=dict(color=plot_color)))
@@ -72,7 +77,7 @@ if __name__ == "__main__":
 
       fig = go.Figure()
       for idx, (name, m, color) in enumerate(models):
-        plot_color = color if color is not None else colors[idx % len(colors)]
+        plot_color = scenario_color_map[name]
         full_auto_year = m.timeline_metrics['automation_gns_100%']
         idx_end = m.t_idx if np.isnan(full_auto_year) else min(m.time_to_index(full_auto_year + 1), m.t_idx)
         if effective_t_cap is not None:
@@ -92,7 +97,7 @@ if __name__ == "__main__":
 
       fig = go.Figure()
       for idx, (name, m, color) in enumerate(models):
-        plot_color = color if color is not None else colors[idx % len(colors)]
+        plot_color = scenario_color_map[name]
         if effective_t_cap is not None:
           idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
           x = m.timesteps[:idx_cap]
@@ -109,7 +114,7 @@ if __name__ == "__main__":
 
       fig = go.Figure()
       for idx, (name, m, color) in enumerate(models):
-        plot_color = color if color is not None else colors[idx % len(colors)]
+        plot_color = scenario_color_map[name]
         if effective_t_cap is not None:
           idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
           x = m.timesteps[:idx_cap]
@@ -131,7 +136,7 @@ if __name__ == "__main__":
       if unemployment_models:
         fig = go.Figure()
         for idx, (name, m, color) in enumerate(unemployment_models):
-          plot_color = color if color is not None else colors[idx % len(colors)]
+          plot_color = scenario_color_map[name]
           if effective_t_cap is not None:
             idx_cap = min(m.time_to_index(effective_t_cap), m.t_idx)
             x = m.timesteps[:idx_cap]
@@ -147,6 +152,70 @@ if __name__ == "__main__":
                           legend=dict(x=1.02, y=1, xanchor='left', yanchor='top'),
                           yaxis_title='Unemployment Rate (%)')
         fig.write_image(os.path.join(overlay_dir, 'unemployment_rate.png'), width=1400, height=800)
+
+      # -------------------- NEW: Lollipop chart for 20% -> 100% automation duration --------------------
+      # Collect durations (goods) and build a horizontal lollipop chart
+      durations_finite = []   # (name, years)
+      censored = []           # [name] where 100% not reached (or 20% missing)
+      for name, m, _color in models:
+        delta = m.takeoff_metrics.get('full_automation_gns', np.nan)
+        auto100 = m.timeline_metrics.get('automation_gns_100%') if hasattr(m, 'timeline_metrics') else np.nan
+        auto20  = m.timeline_metrics.get('automation_gns_20%') if hasattr(m, 'timeline_metrics') else np.nan
+        if (auto100 is None) or (isinstance(auto100, float) and np.isnan(auto100)):
+          censored.append(name)
+        elif delta is not None and not np.isnan(delta):
+          durations_finite.append((name, float(delta)))
+        else:
+          censored.append(name)
+
+      if durations_finite or censored:
+        # Sort finite by duration ascending; keep censored in input order
+        durations_finite.sort(key=lambda x: x[1])
+        names_finite = [n for n, _ in durations_finite]
+        vals_finite = [v for _, v in durations_finite]
+        names_all = names_finite + censored
+        colors_all = [scenario_color_map[n] for n in names_all]
+
+        # X-axis max: use max finite, or fallback to 10 if none
+        x_max = max(vals_finite) if vals_finite else 10.0
+        tail_start = 0.9 * x_max
+
+        fig = go.Figure()
+        # Stems for finite durations (solid) + marker at end
+        for n, v in durations_finite:
+          c = scenario_color_map[n]
+          fig.add_trace(go.Scatter(
+            x=[0, v], y=[n, n], mode='lines', line=dict(color=c, width=4), showlegend=False,
+            hoverinfo='skip'
+          ))
+        if durations_finite:
+          fig.add_trace(go.Scatter(
+            x=vals_finite, y=names_finite, mode='markers',
+            marker=dict(color=[scenario_color_map[n] for n in names_finite], size=14, line=dict(color='white', width=1)),
+            name='20%→100% duration'
+          ))
+
+        # Censored: full-length line with dotted tail at end
+        for n in censored:
+          c = scenario_color_map[n]
+          # Solid segment up to tail_start
+          fig.add_trace(go.Scatter(
+            x=[0, tail_start], y=[n, n], mode='lines', line=dict(color=c, width=4), showlegend=False,
+            hoverinfo='skip'
+          ))
+          # Dotted tail from tail_start to x_max
+          fig.add_trace(go.Scatter(
+            x=[tail_start, x_max], y=[n, n], mode='lines', line=dict(color=c, width=4, dash='dot'), showlegend=False,
+            hoverinfo='skip'
+          ))
+
+        fig.update_layout(
+          title='Years from 20% to 100% automation (goods) – scenarios',
+          xaxis_title='Years', yaxis_title='', template='plotly_white',
+          xaxis=dict(range=[0, x_max], zeroline=True, zerolinecolor='#888', dtick=1),
+          margin=dict(l=180, r=40, t=60, b=60),
+        )
+        fig.write_image(os.path.join(overlay_dir, 'automation_20_to_100_lollipop.png'), width=1200, height=800)
 
       save_overlay_csv_data(models, overlay_dir, effective_t_cap)
       sys.exit(0)

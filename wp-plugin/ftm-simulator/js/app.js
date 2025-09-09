@@ -29,8 +29,8 @@
     years: [],
     scenarios: {},
     userScenarios: {},
-    scenarioTrainingReqs: {},
-    userTrainingReqs: {},
+    scenarioParameters: {},
+    userParameters: {},
     selectedScenarios: new Set(),
     pendingUpload: null,
     colorByScenario: {},
@@ -41,8 +41,53 @@
     ]
   };
 
+  // Parameter definitions with ranges and formatters
+  const PARAMETER_CONFIGS = {
+    full_automation_requirements_training: {
+      label: 'AGI training requirements',
+      range: { min: 32, max: 42, step: 1 }, // 1e32 to 1e42
+      type: 'scientific',
+      format: (val) => formatSci(val)
+    },
+    full_automation_requirements_runtime: {
+      label: 'AGI runtime requirements',
+      range: { min: 15, max: 22, step: 1 }, // 1e15 to 1e22
+      type: 'scientific',
+      format: (val) => formatSci(val)
+    },
+    flop_gap_training: {
+      label: 'FLOP gap training',
+      range: { min: 0, max: 12, step: 1 }, // 1e0 to 1e12
+      type: 'scientific',
+      format: (val) => formatSci(val)
+    },
+    flop_gap_runtime: {
+      label: 'FLOP gap runtime',
+      range: { min: 0, max: 4, step: 1 }, // 1e0 to 1e4
+      type: 'scientific',
+      format: (val) => formatSci(val)
+    },
+    hardware_returns: {
+      label: 'Hardware returns',
+      range: { min: 0, max: 5, step: 0.1 },
+      type: 'linear',
+      format: (val) => val.toFixed(1)
+    },
+    software_returns: {
+      label: 'Software returns',
+      range: { min: 0, max: 5, step: 0.1 },
+      type: 'linear',
+      format: (val) => val.toFixed(1)
+    },
+    gamma_data: {
+      label: 'Data production curvature',
+      range: { min: 0, max: 1, step: 0.01 },
+      type: 'linear',
+      format: (val) => val.toFixed(2)
+    }
+  };
+
   function formatSci(x) {
-    // Represent values like 1e32, 2e33 etc.
     if (!Number.isFinite(x) || x === 0) return String(x);
     const exp = Math.floor(Math.log10(Math.abs(x)));
     const coeff = (x / Math.pow(10, exp)).toFixed(0);
@@ -105,43 +150,48 @@
     }
   }
 
-  function buildSliderRow(key, label, defaultValue) {
-    const color = state.colorByScenario[key] || '#000';
+  function valueToSliderPos(value, config) {
+    if (config.type === 'scientific') {
+      const exp = Math.floor(Math.log10(value));
+      return exp - config.range.min;
+    } else {
+      return (value - config.range.min) / config.range.step;
+    }
+  }
+
+  function sliderPosToValue(pos, config) {
+    if (config.type === 'scientific') {
+      const exp = config.range.min + pos;
+      return Math.pow(10, exp);
+    } else {
+      return config.range.min + pos * config.range.step;
+    }
+  }
+
+  function buildParameterSlider(paramKey, scenarioKey, scenarioLabel, defaultValue, config) {
+    const color = state.colorByScenario[scenarioKey] || '#000';
     const row = document.createElement('div');
     row.style.display = 'grid';
-    row.style.gridTemplateColumns = '140px 1fr 100px';
+    row.style.gridTemplateColumns = '180px 200px 100px';
     row.style.alignItems = 'center';
     row.style.gap = '8px';
+    row.style.marginBottom = '4px';
 
     const name = document.createElement('div');
-    name.textContent = label;
+    name.textContent = `${config.label} - ${scenarioLabel}`;
     name.style.color = color;
+    name.style.fontSize = '13px';
 
     const slider = document.createElement('input');
     slider.type = 'range';
-    // We implement exponent ticks; slider value is the coefficient at the chosen exponent
-    // For simplicity, keep exponent fixed to 32..42 and vary coefficient 1..10 for each exp step.
+    
+    const maxPos = Math.round((config.range.max - config.range.min) / config.range.step);
     slider.min = '0';
-    slider.max = String((42 - 32 + 1) * 10 - 1); // 11 exponents * 10 coefficients (1..10)
+    slider.max = String(maxPos);
     slider.step = '1';
 
-    // Map from slider index -> numeric value
-    function idxToValue(idx) {
-      const i = Number(idx);
-      const exp = 32 + Math.floor(i / 10);
-      const coeff = 1 + (i % 10); // 1..10
-      return coeff * Math.pow(10, exp);
-    }
-    function valueToIdx(val) {
-      const exp = Math.floor(Math.log10(val));
-      const coeff = Math.round(val / Math.pow(10, exp));
-      const expIdx = exp - 32;
-      const coeffIdx = Math.min(Math.max(coeff - 1, 0), 9);
-      return Math.min(Math.max(expIdx, 0), 10) * 10 + coeffIdx;
-    }
-
-    const initial = Number(defaultValue) || 1e36;
-    slider.value = String(valueToIdx(initial));
+    const initialPos = valueToSliderPos(Number(defaultValue) || config.range.min, config);
+    slider.value = String(Math.max(0, Math.min(maxPos, Math.round(initialPos))));
 
     slider.style.appearance = 'none';
     slider.style.height = '6px';
@@ -150,23 +200,24 @@
     slider.style.outline = 'none';
     slider.style.setProperty('--track-color', color);
 
-    // Label showing formatted value
     const valueLabel = document.createElement('div');
     valueLabel.style.textAlign = 'right';
     valueLabel.style.minWidth = '80px';
-    const updateLabel = () => { valueLabel.textContent = formatSci(idxToValue(slider.value)); };
+    valueLabel.style.fontSize = '13px';
+    
+    const updateLabel = () => {
+      const val = sliderPosToValue(Number(slider.value), config);
+      valueLabel.textContent = config.format(val);
+    };
     updateLabel();
 
-    slider.addEventListener('input', () => {
-      updateLabel();
-      // Potential hook: POST change to API to re-run model live (not requested now)
-    });
+    slider.addEventListener('input', updateLabel);
 
     row.appendChild(name);
     row.appendChild(slider);
     row.appendChild(valueLabel);
 
-    // Colorize the thumb for WebKit (most browsers)
+    // Colorize slider
     const style = document.createElement('style');
     style.textContent = `
       input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, var(--track-color), var(--track-color)); }
@@ -182,14 +233,32 @@
   function rebuildSliders() {
     el.slidersContainer.innerHTML = '';
     const all = Object.assign({}, state.scenarios, state.userScenarios);
-    const allMeta = Object.assign({}, state.scenarioTrainingReqs, state.userTrainingReqs);
-    for (const key of Array.from(state.selectedScenarios)) {
-      const data = all[key];
-      if (!data) continue;
-      const label = data.label || key;
-      const def = allMeta[key] || 1e36;
-      const row = buildSliderRow(key, label, def);
-      el.slidersContainer.appendChild(row);
+    const allParams = Object.assign({}, state.scenarioParameters, state.userParameters);
+
+    for (const paramKey of Object.keys(PARAMETER_CONFIGS)) {
+      const config = PARAMETER_CONFIGS[paramKey];
+      let hasAnyScenario = false;
+
+      for (const scenarioKey of Array.from(state.selectedScenarios)) {
+        const scenarioData = all[scenarioKey];
+        if (!scenarioData) continue;
+        
+        const scenarioParams = allParams[scenarioKey] || {};
+        const defaultValue = scenarioParams[paramKey];
+        if (defaultValue === undefined) continue;
+
+        hasAnyScenario = true;
+        const label = scenarioData.label || scenarioKey;
+        const slider = buildParameterSlider(paramKey, scenarioKey, label, defaultValue, config);
+        el.slidersContainer.appendChild(slider);
+      }
+
+      // Add spacing between parameter groups
+      if (hasAnyScenario && paramKey !== 'gamma_data') {
+        const spacer = document.createElement('div');
+        spacer.style.height = '8px';
+        el.slidersContainer.appendChild(spacer);
+      }
     }
   }
 
@@ -302,8 +371,8 @@
     state.years = json.years || [];
     state.scenarios = json.scenarios || {};
     state.userScenarios = json.user_scenarios || {};
-    state.scenarioTrainingReqs = json.scenario_training_requirements || {};
-    state.userTrainingReqs = json.user_training_requirements || {};
+    state.scenarioParameters = json.scenario_parameters || {};
+    state.userParameters = json.user_parameters || {};
 
     // Default select all base scenarios if first load
     if (state.selectedScenarios.size === 0) {
@@ -339,7 +408,7 @@
     });
     if (!res.ok) throw new Error('Run failed');
     const json = await res.json();
-    return json; // {status, title, scenario, training_requirement}
+    return json; // {status, title, scenario, parameters}
   }
 
   // Wire upload & run
@@ -368,7 +437,7 @@
       const res = await runModel(state.pendingUpload.id);
       const key = res.title || `Scenario-${Date.now()}`;
       state.userScenarios[key] = Object.assign({}, res.scenario, { label: key });
-      if (res.training_requirement) state.userTrainingReqs[key] = res.training_requirement;
+      if (res.parameters) state.userParameters[key] = res.parameters;
       assignColors();
       state.selectedScenarios.add(key);
       rebuildScenarioSelector();
