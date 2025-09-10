@@ -124,10 +124,28 @@ def get_overlay_data():
         df = load_overlay_dataframe()
         years = df["Year"].tolist() if "Year" in df.columns else []
         scenarios = dataframe_to_scenarios(df)
+
+        # Ensure all four scenarios are present; fill missing ones by copying a baseline
+        baseline_key = "race" if "race" in scenarios else (next(iter(scenarios.keys())) if scenarios else None)
+        for suffix in KNOWN_SUFFIXES:
+            if suffix not in scenarios:
+                label = DEFAULT_SCENARIO_LABELS.get(suffix, suffix.title())
+                if baseline_key is not None:
+                    base = scenarios[baseline_key]
+                    scenarios[suffix] = {
+                        "label": label,
+                        "GWP": list(base.get("GWP", [])),
+                        "Largest_Training_Run": list(base.get("Largest_Training_Run", [])),
+                        "Goods_Automation": list(base.get("Goods_Automation", [])),
+                        "RND_Automation": list(base.get("RND_Automation", [])),
+                        "Unemployment_Rate": list(base.get("Unemployment_Rate", [])),
+                    }
+                else:
+                    scenarios[suffix] = {"label": label, "GWP": [], "Largest_Training_Run": [], "Goods_Automation": [], "RND_Automation": [], "Unemployment_Rate": []}
+
         # Build parameter metadata for base scenarios
-        scenario_parameters = {
-            key: SCENARIO_PARAM_DEFAULTS.get(key, {}) for key in scenarios.keys()
-        }
+        scenario_parameters = {key: SCENARIO_PARAM_DEFAULTS.get(key, {}) for key in KNOWN_SUFFIXES}
+
         return jsonify({
             "years": years,
             "scenarios": scenarios,

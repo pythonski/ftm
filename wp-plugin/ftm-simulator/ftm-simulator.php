@@ -164,12 +164,6 @@ function ftm_simulator_shortcode($atts) {
         <div class="ftm-sliders" style="margin-top:16px;">
             <div class="ftm-sliders-title" style="font-weight:bold; margin-bottom:6px;">
                 Model parameters
-                <span class="ftm-help" tabindex="0">?
-                    <div class="ftm-tooltip" role="tooltip">
-                        <p>These parameters control key aspects of the AI development model. AGI training requirements determine how much compute is needed to train a system that can fully automate human-level thinking. Runtime requirements control how much compute the trained system needs to operate.</p>
-                        <p>FLOP gaps represent efficiency improvements in using compute for training vs runtime tasks. Hardware and software returns determine how quickly these capabilities improve with R&D investment. Data production curvature affects how efficiently new training data can be generated.</p>
-                    </div>
-                </span>
             </div>
             <div id="ftm-sliders-container" class="ftm-sliders-container"></div>
         </div>

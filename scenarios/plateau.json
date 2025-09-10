@@ -57,8 +57,8 @@
   "cooldown_threshold": 0.9,
   "cooldown_window": 5,
   "cooldown_enabled": false,
-  "t_cap": 2097,
-  "t_cap_overlays": 2097,
+  "t_cap": 2037,
+  "t_cap_overlays": 2037,
   "color": "#b4dba2",
   "shocks": [
     {

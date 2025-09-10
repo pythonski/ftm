@@ -41,29 +41,29 @@
     ]
   };
 
-  // Parameter definitions with ranges and formatters
   const PARAMETER_CONFIGS = {
     full_automation_requirements_training: {
       label: 'AGI training requirements',
-      range: { min: 32, max: 42, step: 1 }, // 1e32 to 1e42
+      help: true,
+      range: { min: 32, max: 42, step: 1 },
       type: 'scientific',
       format: (val) => formatSci(val)
     },
     full_automation_requirements_runtime: {
       label: 'AGI runtime requirements',
-      range: { min: 15, max: 22, step: 1 }, // 1e15 to 1e22
+      range: { min: 15, max: 22, step: 1 },
       type: 'scientific',
       format: (val) => formatSci(val)
     },
     flop_gap_training: {
       label: 'FLOP gap training',
-      range: { min: 0, max: 12, step: 1 }, // 1e0 to 1e12
+      range: { min: 0, max: 12, step: 1 },
       type: 'scientific',
       format: (val) => formatSci(val)
     },
     flop_gap_runtime: {
       label: 'FLOP gap runtime',
-      range: { min: 0, max: 4, step: 1 }, // 1e0 to 1e4
+      range: { min: 0, max: 4, step: 1 },
       type: 'scientific',
       format: (val) => formatSci(val)
     },
@@ -90,7 +90,7 @@
   function formatSci(x) {
     if (!Number.isFinite(x) || x === 0) return String(x);
     const exp = Math.floor(Math.log10(Math.abs(x)));
-    const coeff = (x / Math.pow(10, exp)).toFixed(0);
+    const coeff = Math.round(x / Math.pow(10, exp));
     return `${coeff}e${exp}`;
   }
 
@@ -150,22 +150,67 @@
     }
   }
 
+  // Scientific slider mapping with coefficients 1..9 per exponent step
+  function scientificMaxPos(config) {
+    const expCount = (config.range.max - config.range.min + 1);
+    return expCount * 9 - 1; // 9 coefficients per exponent
+  }
+
   function valueToSliderPos(value, config) {
     if (config.type === 'scientific') {
-      const exp = Math.floor(Math.log10(value));
-      return exp - config.range.min;
+      if (!Number.isFinite(value) || value <= 0) return 0;
+      let exp = Math.floor(Math.log10(value));
+      let coeff = Math.round(value / Math.pow(10, exp));
+      if (coeff <= 0) coeff = 1;
+      if (coeff >= 10) {
+        // roll over to next exponent as 10eN == 1e(N+1)
+        exp += 1;
+        coeff = 1;
+      }
+      const expIdx = Math.max(0, Math.min(exp - config.range.min, (config.range.max - config.range.min)));
+      const coeffIdx = Math.max(0, Math.min(coeff - 1, 8)); // 0..8 for 1..9
+      return expIdx * 9 + coeffIdx;
     } else {
-      return (value - config.range.min) / config.range.step;
+      return Math.round((value - config.range.min) / config.range.step);
     }
   }
 
   function sliderPosToValue(pos, config) {
     if (config.type === 'scientific') {
-      const exp = config.range.min + pos;
-      return Math.pow(10, exp);
+      const maxPos = scientificMaxPos(config);
+      const p = Math.max(0, Math.min(Number(pos), maxPos));
+      const exp = config.range.min + Math.floor(p / 9);
+      const coeff = 1 + (p % 9); // 1..9
+      return coeff * Math.pow(10, exp);
     } else {
       return config.range.min + pos * config.range.step;
     }
+  }
+
+  function buildParameterHeader(config) {
+    const header = document.createElement('div');
+    header.style.display = 'inline-flex';
+    header.style.alignItems = 'center';
+    header.style.gap = '6px';
+    header.style.margin = '8px 0 4px 0';
+    header.style.fontWeight = 'bold';
+    header.textContent = config.label;
+
+    if (config.help) {
+      const help = document.createElement('span');
+      help.className = 'ftm-help';
+      help.tabIndex = 0;
+      help.textContent = '?';
+      const tt = document.createElement('div');
+      tt.className = 'ftm-tooltip';
+      tt.setAttribute('role', 'tooltip');
+      tt.innerHTML = '<p>Training a powerful AI system that can fully automate human-level thinking across all tasks would likely require around 1e38 total operations.</p><p>This estimate starts from the human brain, which processes about 1e15 operations per second (<a href="#" target="_blank" rel="noopener">previous explanation</a>). If we want to build a machine with similar abilities, it might need a huge model with hundreds of trillions of parameters. But unlike simpler AI systems that learn from individual examples, AGI needs to learn from long, complex sequences of reasoning—like solving a multi-day problem or planning across many steps.</p><p>Because each useful training example might represent hours or even days of thinking, the total amount of compute adds up quickly. Taking all this into account, training an AGI could require somewhere between 1e34 and 1e42 operations (as measured in 2025 FLOP), with 1e38 as a central guess.</p>';
+      help.style.position = 'relative';
+      help.appendChild(tt);
+      header.appendChild(help);
+    }
+
+    return header;
   }
 
   function buildParameterSlider(paramKey, scenarioKey, scenarioLabel, defaultValue, config) {
@@ -178,14 +223,14 @@
     row.style.marginBottom = '4px';
 
     const name = document.createElement('div');
-    name.textContent = `${config.label} - ${scenarioLabel}`;
+    name.textContent = `${scenarioLabel}`;
     name.style.color = color;
     name.style.fontSize = '13px';
 
     const slider = document.createElement('input');
     slider.type = 'range';
-    
-    const maxPos = Math.round((config.range.max - config.range.min) / config.range.step);
+
+    const maxPos = (config.type === 'scientific') ? scientificMaxPos(config) : Math.round((config.range.max - config.range.min) / config.range.step);
     slider.min = '0';
     slider.max = String(maxPos);
     slider.step = '1';
@@ -204,7 +249,7 @@
     valueLabel.style.textAlign = 'right';
     valueLabel.style.minWidth = '80px';
     valueLabel.style.fontSize = '13px';
-    
+
     const updateLabel = () => {
       const val = sliderPosToValue(Number(slider.value), config);
       valueLabel.textContent = config.format(val);
@@ -217,7 +262,6 @@
     row.appendChild(slider);
     row.appendChild(valueLabel);
 
-    // Colorize slider
     const style = document.createElement('style');
     style.textContent = `
       input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, var(--track-color), var(--track-color)); }
@@ -239,10 +283,21 @@
       const config = PARAMETER_CONFIGS[paramKey];
       let hasAnyScenario = false;
 
+      if (config.help) {
+        const header = buildParameterHeader(config);
+        el.slidersContainer.appendChild(header);
+      } else {
+        const spacerTitle = document.createElement('div');
+        spacerTitle.style.fontWeight = 'bold';
+        spacerTitle.style.margin = '8px 0 4px 0';
+        spacerTitle.textContent = config.label;
+        el.slidersContainer.appendChild(spacerTitle);
+      }
+
       for (const scenarioKey of Array.from(state.selectedScenarios)) {
         const scenarioData = all[scenarioKey];
         if (!scenarioData) continue;
-        
+
         const scenarioParams = allParams[scenarioKey] || {};
         const defaultValue = scenarioParams[paramKey];
         if (defaultValue === undefined) continue;
@@ -253,11 +308,13 @@
         el.slidersContainer.appendChild(slider);
       }
 
-      // Add spacing between parameter groups
-      if (hasAnyScenario && paramKey !== 'gamma_data') {
-        const spacer = document.createElement('div');
-        spacer.style.height = '8px';
-        el.slidersContainer.appendChild(spacer);
+      if (!hasAnyScenario) {
+        const none = document.createElement('div');
+        none.style.fontSize = '12px';
+        none.style.color = '#666';
+        none.textContent = 'No scenarios selected';
+        none.style.marginBottom = '4px';
+        el.slidersContainer.appendChild(none);
       }
     }
   }
@@ -289,7 +346,7 @@
           y: data.RND_Automation || [],
           name: `R&D Auto - ${label}`,
           mode: 'lines',
-          line: { color, dash: dashSecondary }
+          line: { color, dash: 'dot' }
         }
       ],
       ltr: [{
@@ -327,8 +384,7 @@
       traces.unemp.push(...t.unemp);
     }
 
-    const minYear = (state.years && state.years.length) ? state.years[0] : 2025;
-    const xRange = [minYear, 2037];
+    // X-axis set to autorange so all data is displayed
 
     const commonLayout = {
       height: PLOT_HEIGHT,
@@ -374,12 +430,10 @@
     state.scenarioParameters = json.scenario_parameters || {};
     state.userParameters = json.user_parameters || {};
 
-    // Default select all base scenarios if first load
     if (state.selectedScenarios.size === 0) {
       const baseKeys = ['plateau', 'big_ai', 'race', 'take_off'];
       const present = Object.keys(state.scenarios);
       for (const k of baseKeys) if (present.includes(k)) state.selectedScenarios.add(k);
-      for (const key of present) state.selectedScenarios.add(key);
     }
 
     assignColors();
@@ -397,7 +451,7 @@
     });
     if (!res.ok) throw new Error('Upload failed');
     const json = await res.json();
-    return json; // {status, id, title}
+    return json;
   }
 
   async function runModel(id) {
@@ -408,17 +462,16 @@
     });
     if (!res.ok) throw new Error('Run failed');
     const json = await res.json();
-    return json; // {status, title, scenario, parameters}
+    return json;
   }
 
-  // Wire upload & run
   el.uploadInput.addEventListener('change', async (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     el.runBtn.disabled = true;
     try {
       const up = await uploadModel(file);
-      state.pendingUpload = up; // {id, title}
+      state.pendingUpload = up;
       el.runBtn.disabled = false;
       el.runBtn.textContent = `Run (${up.title || 'Custom'})`;
     } catch (err) {
@@ -454,7 +507,6 @@
     }
   });
 
-  // Initial load
   fetchOverlay().catch((err) => {
     console.error(err);
     alert('Failed to initialize dashboard. Is the API running?');
