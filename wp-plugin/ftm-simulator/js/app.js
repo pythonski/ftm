@@ -103,6 +103,9 @@
         i++;
       }
     }
+    for (const k of ['plateau','big_ai','race','take_off']) {
+      if (!state.colorByScenario[k]) state.colorByScenario[k] = state.colorPalette[(Object.keys(state.colorByScenario).length) % state.colorPalette.length];
+    }
   }
 
   function createCheckbox(key, label) {
@@ -150,10 +153,9 @@
     }
   }
 
-  // Scientific slider mapping with coefficients 1..9 per exponent step
   function scientificMaxPos(config) {
     const expCount = (config.range.max - config.range.min + 1);
-    return expCount * 9 - 1; // 9 coefficients per exponent
+    return expCount * 9 - 1;
   }
 
   function valueToSliderPos(value, config) {
@@ -162,13 +164,9 @@
       let exp = Math.floor(Math.log10(value));
       let coeff = Math.round(value / Math.pow(10, exp));
       if (coeff <= 0) coeff = 1;
-      if (coeff >= 10) {
-        // roll over to next exponent as 10eN == 1e(N+1)
-        exp += 1;
-        coeff = 1;
-      }
+      if (coeff >= 10) { exp += 1; coeff = 1; }
       const expIdx = Math.max(0, Math.min(exp - config.range.min, (config.range.max - config.range.min)));
-      const coeffIdx = Math.max(0, Math.min(coeff - 1, 8)); // 0..8 for 1..9
+      const coeffIdx = Math.max(0, Math.min(coeff - 1, 8));
       return expIdx * 9 + coeffIdx;
     } else {
       return Math.round((value - config.range.min) / config.range.step);
@@ -180,7 +178,7 @@
       const maxPos = scientificMaxPos(config);
       const p = Math.max(0, Math.min(Number(pos), maxPos));
       const exp = config.range.min + Math.floor(p / 9);
-      const coeff = 1 + (p % 9); // 1..9
+      const coeff = 1 + (p % 9);
       return coeff * Math.pow(10, exp);
     } else {
       return config.range.min + pos * config.range.step;
@@ -192,9 +190,13 @@
     header.style.display = 'inline-flex';
     header.style.alignItems = 'center';
     header.style.gap = '6px';
-    header.style.margin = '8px 0 4px 0';
+    header.style.margin = '12px 0 6px 0';
     header.style.fontWeight = 'bold';
-    header.textContent = config.label;
+    header.style.justifyContent = 'center';
+    header.style.width = '100%';
+    const title = document.createElement('span');
+    title.textContent = config.label;
+    header.appendChild(title);
 
     if (config.help) {
       const help = document.createElement('span');
@@ -213,156 +215,161 @@
     return header;
   }
 
-  function buildParameterSlider(paramKey, scenarioKey, scenarioLabel, defaultValue, config) {
-    const color = state.colorByScenario[scenarioKey] || '#000';
-    const row = document.createElement('div');
-    row.style.display = 'grid';
-    row.style.gridTemplateColumns = '180px 200px 100px';
-    row.style.alignItems = 'center';
-    row.style.gap = '8px';
-    row.style.marginBottom = '4px';
+  function buildUnifiedParameterBlock(paramKey, config) {
+    const block = document.createElement('div');
+    block.style.display = 'flex';
+    block.style.flexDirection = 'column';
+    block.style.alignItems = 'center';
 
-    const name = document.createElement('div');
-    name.textContent = `${scenarioLabel}`;
-    name.style.color = color;
-    name.style.fontSize = '13px';
+    const header = buildParameterHeader(config);
+    block.appendChild(header);
+
+    const row = document.createElement('div');
+    row.style.display = 'flex';
+    row.style.alignItems = 'center';
+    row.style.gap = '12px';
+    row.style.width = '100%';
+    
+    const sliderWrap = document.createElement('div');
+    sliderWrap.style.position = 'relative';
+    sliderWrap.style.width = '100%';
+    sliderWrap.style.paddingBottom = '56px';
 
     const slider = document.createElement('input');
     slider.type = 'range';
-
     const maxPos = (config.type === 'scientific') ? scientificMaxPos(config) : Math.round((config.range.max - config.range.min) / config.range.step);
     slider.min = '0';
     slider.max = String(maxPos);
     slider.step = '1';
+    slider.value = '0';
 
-    const initialPos = valueToSliderPos(Number(defaultValue) || config.range.min, config);
-    slider.value = String(Math.max(0, Math.min(maxPos, Math.round(initialPos))));
-
+    slider.style.width = '100%';
     slider.style.appearance = 'none';
-    slider.style.height = '6px';
-    slider.style.borderRadius = '4px';
-    slider.style.background = '#ddd';
+    slider.style.height = '12px';
+    slider.style.borderRadius = '6px';
+    slider.style.background = '#d9d9d9';
     slider.style.outline = 'none';
-    slider.style.setProperty('--track-color', color);
-
-    const valueLabel = document.createElement('div');
-    valueLabel.style.textAlign = 'right';
-    valueLabel.style.minWidth = '80px';
-    valueLabel.style.fontSize = '13px';
-
-    const updateLabel = () => {
-      const val = sliderPosToValue(Number(slider.value), config);
-      valueLabel.textContent = config.format(val);
-    };
-    updateLabel();
-
-    slider.addEventListener('input', updateLabel);
-
-    row.appendChild(name);
-    row.appendChild(slider);
-    row.appendChild(valueLabel);
 
     const style = document.createElement('style');
     style.textContent = `
-      input[type="range"]::-webkit-slider-runnable-track { height: 6px; background: linear-gradient(90deg, var(--track-color), var(--track-color)); }
-      input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; background: var(--track-color); border-radius: 50%; margin-top: -4px; }
-      input[type="range"]::-moz-range-track { height: 6px; background: var(--track-color); }
-      input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; background: var(--track-color); border-radius: 50%; }
+      input[type="range"]::-webkit-slider-runnable-track { height: 12px; background: #d9d9d9; border-radius: 6px; }
+      input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 0; height: 0; background: transparent; border: none; margin-top: 0; }
+      input[type="range"]::-moz-range-track { height: 12px; background: #d9d9d9; border-radius: 6px; }
+      input[type="range"]::-moz-range-thumb { width: 0; height: 0; background: transparent; border: none; }
     `;
-    row.appendChild(style);
 
-    return row;
+    const markers = document.createElement('div');
+    markers.style.position = 'absolute';
+    markers.style.left = '0';
+    markers.style.top = '50%';
+    markers.style.transform = 'translateY(-50%)';
+    markers.style.width = '100%';
+    markers.style.height = '0';
+    markers.style.pointerEvents = 'none';
+    
+    const scenarioOrder = ['plateau','big_ai','race','take_off'];
+    const allParams = Object.assign({}, state.scenarioParameters, state.userParameters);
+
+    // Build positions and group duplicates to offset overlapping ticks
+    const positions = [];
+    scenarioOrder.forEach((sKey) => {
+      const defaults = allParams[sKey] || {};
+      const defVal = defaults[paramKey];
+      if (defVal === undefined) return;
+      const pos = valueToSliderPos(defVal, config);
+      const leftPct = (pos / maxPos) * 100;
+      positions.push({ sKey, defVal, pos, leftPct });
+    });
+
+    const groupsByPos = {};
+    positions.forEach((p) => {
+      const key = String(p.pos);
+      if (!groupsByPos[key]) groupsByPos[key] = [];
+      groupsByPos[key].push(p);
+    });
+
+    // Prepare lane assignment to avoid overlapping labels for near positions
+    const sortedGroups = Object.keys(groupsByPos)
+      .map((k) => ({ pos: Number(k), items: groupsByPos[k] }))
+      .sort((a, b) => a.pos - b.pos);
+
+    const MAX_LANES = 3;
+    const laneHeightsPx = 14; // vertical separation between lanes
+    const baseTopPx = 26;     // base top for first lane
+    const separationPos = Math.max(1, Math.round(maxPos * 0.03)); // ~3% of slider length
+    const lastPosByLane = new Array(MAX_LANES).fill(-Infinity);
+
+    sortedGroups.forEach((group) => {
+      // choose the first lane where this position is sufficiently far from the last placed in that lane
+      let baseLane = 0;
+      for (let l = 0; l < MAX_LANES; l++) {
+        if (group.pos - lastPosByLane[l] >= separationPos) { baseLane = l; break; }
+      }
+
+      group.items.forEach((item, idx) => {
+        const offsetPx = (idx - (group.items.length - 1) / 2) * 6; // 6px separation when overlapping
+        const leftWithOffset = `calc(${item.leftPct}% + ${offsetPx}px)`;
+        const lane = (baseLane + idx) % MAX_LANES;
+        lastPosByLane[lane] = group.pos;
+
+        const tick = document.createElement('span');
+        tick.style.position = 'absolute';
+        tick.style.left = leftWithOffset;
+        tick.style.top = '-12px';
+        tick.style.width = '4px';
+        tick.style.height = '24px';
+        tick.style.background = state.colorByScenario[item.sKey] || '#333';
+        tick.style.transform = 'translateX(-50%)';
+
+        const label = document.createElement('div');
+        label.style.position = 'absolute';
+        label.style.left = leftWithOffset;
+        label.style.top = `${baseTopPx + lane * laneHeightsPx}px`;
+        label.style.transform = 'translateX(-50%)';
+        label.style.fontSize = '12px';
+        label.style.color = '#333';
+        label.style.whiteSpace = 'nowrap';
+        label.textContent = config.format(item.defVal);
+
+        markers.appendChild(tick);
+        markers.appendChild(label);
+      });
+    });
+
+    // removed numeric value label to the right (no thumb on slider)
+    sliderWrap.appendChild(slider);
+    sliderWrap.appendChild(markers);
+    sliderWrap.appendChild(style);
+
+    row.appendChild(sliderWrap);
+    block.appendChild(row);
+
+    return block;
   }
 
   function rebuildSliders() {
     el.slidersContainer.innerHTML = '';
-    const all = Object.assign({}, state.scenarios, state.userScenarios);
-    const allParams = Object.assign({}, state.scenarioParameters, state.userParameters);
 
     for (const paramKey of Object.keys(PARAMETER_CONFIGS)) {
       const config = PARAMETER_CONFIGS[paramKey];
-      let hasAnyScenario = false;
-
-      if (config.help) {
-        const header = buildParameterHeader(config);
-        el.slidersContainer.appendChild(header);
-      } else {
-        const spacerTitle = document.createElement('div');
-        spacerTitle.style.fontWeight = 'bold';
-        spacerTitle.style.margin = '8px 0 4px 0';
-        spacerTitle.textContent = config.label;
-        el.slidersContainer.appendChild(spacerTitle);
-      }
-
-      for (const scenarioKey of Array.from(state.selectedScenarios)) {
-        const scenarioData = all[scenarioKey];
-        if (!scenarioData) continue;
-
-        const scenarioParams = allParams[scenarioKey] || {};
-        const defaultValue = scenarioParams[paramKey];
-        if (defaultValue === undefined) continue;
-
-        hasAnyScenario = true;
-        const label = scenarioData.label || scenarioKey;
-        const slider = buildParameterSlider(paramKey, scenarioKey, label, defaultValue, config);
-        el.slidersContainer.appendChild(slider);
-      }
-
-      if (!hasAnyScenario) {
-        const none = document.createElement('div');
-        none.style.fontSize = '12px';
-        none.style.color = '#666';
-        none.textContent = 'No scenarios selected';
-        none.style.marginBottom = '4px';
-        el.slidersContainer.appendChild(none);
-      }
+      const block = buildUnifiedParameterBlock(paramKey, config);
+      el.slidersContainer.appendChild(block);
     }
   }
 
   function tracesForScenario(key, data, opts) {
     const color = state.colorByScenario[key] || '#000';
-    const dashSecondary = 'dot';
     const label = data.label || key;
     const years = state.years;
 
     const traces = {
-      gwp: [{
-        x: years,
-        y: data.GWP || [],
-        name: `GWP - ${label}`,
-        mode: 'lines',
-        line: { color }
-      }],
+      gwp: [{ x: years, y: data.GWP || [], name: `GWP - ${label}`, mode: 'lines', line: { color } }],
       automation: [
-        {
-          x: years,
-          y: data.Goods_Automation || [],
-          name: `Goods Auto - ${label}`,
-          mode: 'lines',
-          line: { color }
-        },
-        {
-          x: years,
-          y: data.RND_Automation || [],
-          name: `R&D Auto - ${label}`,
-          mode: 'lines',
-          line: { color, dash: 'dot' }
-        }
+        { x: years, y: data.Goods_Automation || [], name: `Goods Auto - ${label}`, mode: 'lines', line: { color } },
+        { x: years, y: data.RND_Automation || [], name: `R&D Auto - ${label}`, mode: 'lines', line: { color, dash: 'dot' } }
       ],
-      ltr: [{
-        x: years,
-        y: data.Largest_Training_Run || [],
-        name: `Largest Training Run - ${label}`,
-        mode: 'lines',
-        line: { color }
-      }],
-      unemp: [{
-        x: years,
-        y: data.Unemployment_Rate || [],
-        name: `Unemployment - ${label}`,
-        mode: 'lines',
-        line: { color }
-      }]
+      ltr: [{ x: years, y: data.Largest_Training_Run || [], name: `Largest Training Run - ${label}`, mode: 'lines', line: { color } }],
+      unemp: [{ x: years, y: data.Unemployment_Rate || [], name: `Unemployment - ${label}`, mode: 'lines', line: { color } }]
     };
 
     return traces;
@@ -384,8 +391,6 @@
       traces.unemp.push(...t.unemp);
     }
 
-    // X-axis set to autorange so all data is displayed
-
     const commonLayout = {
       height: PLOT_HEIGHT,
       margin: { l: 60, r: 20, t: 40, b: 50 },
@@ -393,26 +398,10 @@
     };
     const commonConfig = { responsive: true, displayModeBar: false };
 
-    const layoutGWP = Object.assign({}, commonLayout, {
-      title: 'Global World Product (GWP)',
-      xaxis: { range: xRange },
-      yaxis: { type: 'log' }
-    });
-    const layoutAutomation = Object.assign({}, commonLayout, {
-      title: 'Automation Levels (Goods + R&D)',
-      xaxis: { range: xRange },
-      yaxis: { type: 'linear', rangemode: 'tozero' }
-    });
-    const layoutLTR = Object.assign({}, commonLayout, {
-      title: 'Largest Training Run',
-      xaxis: { range: xRange },
-      yaxis: { type: 'log' }
-    });
-    const layoutUnemp = Object.assign({}, commonLayout, {
-      title: 'Unemployment Rate',
-      xaxis: { range: xRange },
-      yaxis: { type: 'linear', rangemode: 'tozero' }
-    });
+    const layoutGWP = Object.assign({}, commonLayout, { title: 'Global World Product (GWP)', xaxis: { autorange: true }, yaxis: { type: 'log' } });
+    const layoutAutomation = Object.assign({}, commonLayout, { title: 'Automation Levels (Goods + R&D)', xaxis: { autorange: true }, yaxis: { type: 'linear', rangemode: 'tozero' } });
+    const layoutLTR = Object.assign({}, commonLayout, { title: 'Largest Training Run', xaxis: { autorange: true }, yaxis: { type: 'log' } });
+    const layoutUnemp = Object.assign({}, commonLayout, { title: 'Unemployment Rate', xaxis: { autorange: true }, yaxis: { type: 'linear', rangemode: 'tozero' } });
 
     Plotly.react(el.plots.gwp, traces.gwp, layoutGWP, commonConfig);
     Plotly.react(el.plots.automation, traces.automation, layoutAutomation, commonConfig);
@@ -445,21 +434,14 @@
   async function uploadModel(file) {
     const form = new FormData();
     form.append('file', file);
-    const res = await fetch(`${apiBase}/api/upload_model`, {
-      method: 'POST',
-      body: form
-    });
+    const res = await fetch(`${apiBase}/api/upload_model`, { method: 'POST', body: form });
     if (!res.ok) throw new Error('Upload failed');
     const json = await res.json();
     return json;
   }
 
   async function runModel(id) {
-    const res = await fetch(`${apiBase}/api/run_model`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id })
-    });
+    const res = await fetch(`${apiBase}/api/run_model`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
     if (!res.ok) throw new Error('Run failed');
     const json = await res.json();
     return json;
