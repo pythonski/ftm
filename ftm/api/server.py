@@ -1,11 +1,17 @@
 import os
+import sys
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 import json
 import uuid
-from typing import Dict, Any
+from typing import Dict, Any, Optional
+from pathlib import Path
 
 from flask import Flask, jsonify, request  # type: ignore
 from flask_cors import CORS  # type: ignore
 import pandas as pd  # type: ignore
+import numpy as np
+
+from ftm.core.model import SimulateTakeOff
 
 
 app = Flask(__name__)
@@ -18,6 +24,7 @@ DATA_CSV_PATH = os.environ.get(
     os.path.join(REPO_ROOT, "overlay_plots", "combined_overlay_data.csv"),
 )
 UPLOAD_DIR = os.environ.get("FTM_UPLOAD_DIR", os.path.join(REPO_ROOT, "uploads"))
+BASELINE_JSON_PATH = os.path.join(REPO_ROOT, "scenarios", "baseline.json")
 
 # In-memory stores for simplicity
 PENDING_MODELS: Dict[str, Dict[str, Any]] = {}
@@ -81,6 +88,111 @@ METRIC_COLUMNS = {
 
 KNOWN_SUFFIXES = ["plateau", "big_ai", "race", "take_off"]
 
+BASELINE_PARAMS: Dict[str, Any] = {
+    "title": "Big AI",
+    "full_automation_requirements_training": 4e36,
+    "flop_gap_training": 1e8,
+    "goods_vs_rnd_requirements_training": 3,
+    "full_automation_requirements_runtime": 1.6e18,
+    "runtime_training_max_tradeoff": 100,
+    "labour_substitution_rnd": -0.5,
+    "hardware_returns": 4.5,
+    "software_returns": 1.8,
+    "rnd_parallelization_penalty": 0.5,
+    "frac_gwp_compute_growth": 0.19,
+    "frac_compute_training_ceiling": 0.1,
+    "initial_biggest_training_run": 6e25,
+    "flop_gap_runtime": 10,
+    "goods_vs_rnd_requirements_runtime": 100,
+    "runtime_training_tradeoff": 1.5,
+    "labour_substitution_goods": -0.5,
+    "capital_substitution_goods": -0.4,
+    "capital_substitution_rnd": -0.25,
+    "research_experiments_substitution_software": -0.01,
+    "compute_software_rnd_experiments_efficiency": 0.4,
+    "hardware_performance_ceiling": 1e26,
+    "software_ceiling": 1e12,
+    "hardware_delay": 1,
+    "frac_capital_hardware_rnd_ceiling": 0.03,
+    "frac_labour_hardware_rnd_ceiling": 0.03,
+    "frac_compute_hardware_rnd_ceiling": 0.2,
+    "frac_labour_software_rnd_ceiling": 0.03,
+    "frac_compute_software_rnd_ceiling": 0.2,
+    "frac_gwp_compute_ceiling": 0.1,
+    "initial_frac_capital_hardware_rnd": 0.002,
+    "initial_frac_labour_hardware_rnd": 0.002,
+    "initial_frac_compute_hardware_rnd": 0.002,
+    "initial_frac_labour_software_rnd": 0.0002,
+    "initial_frac_compute_software_rnd": 0.0002,
+    "ratio_initial_to_cumulative_input_hardware_rnd": 0.047,
+    "ratio_initial_to_cumulative_input_software_rnd": 0.2,
+    "initial_hardware_production": 2.5e29,
+    "ratio_hardware_to_initial_hardware_production": 2,
+    "initial_buyable_hardware_performance": 4e18,
+    "initial_gwp": 8.9e13,
+    "initial_population": 3.6e9,
+    "initial_cognitive_share_goods": 0.5,
+    "initial_cognitive_share_hardware_rnd": 0.7,
+    "initial_compute_share_goods": 0.01,
+    "initial_compute_share_rnd": 0.01,
+    "initial_experiment_share_software_rnd": 0.3,
+    "initial_capital_growth": 0.03,
+    "labour_growth": 0.008,
+    "tfp_growth": 0.005,
+    "compute_depreciation": 0.2,
+    "money_cap_training_before_wakeup": 4e9,
+    "training_requirements_steepness": 0,
+    "runtime_requirements_steepness": 0,
+    "runtime_training_tradeoff_enabled": True,
+    "cooldown_threshold": 0.6,
+    "cooldown_window": 5,
+    "cooldown_enabled": False,
+    "kappa_compute": 0.1,
+    "kappa_hardware": 1,
+    "kappa_labour": 0.2,
+    "t_cap": 2037,
+    "t_cap_overlays": 2037,
+    "color": "#f47d5b",
+    "unemployment_enabled": True,
+    "unemployment_type": "legacy",
+    "unemployment_params": {
+        "logistic_k": 15,
+        "logistic_p": 0.08,
+        "immediate_reemployment_frac": 0.15,
+        "zeta_V": 0.002,
+        "delta_V": 0.7,
+        "m": 0.3,
+        "alpha": 0.4,
+        "second_pass_enabled": False
+    },
+    "unemployment_params_legacy": {
+        "redeployment_rate": 0.02,
+        "job_finding_base_rate": 0.03,
+        "scarring_lambda": 0.5,
+        "displacement_k": 30,
+        "displacement_mid": 0.03,
+        "second_pass_enabled": False,
+        "lambda_U": 0.0
+    },
+    "chinchilla_a": 406.4,
+    "chinchilla_b": 410.7,
+    "chinchilla_alpha": 0.34,
+    "chinchilla_beta": 0.28,
+    "chinchilla_compute_const": 6.0,
+    "d_net": 5.1e14,
+    "initial_data_stock": 3.0e13,
+    "lambda_net": 1.2e14,
+    "kappa_0": 2e11,
+    "kappa_1": 1e12,
+    "gamma_data": 0.5,
+    "initial_frac_compute_data": 1e-4,
+    "frac_compute_data_ceiling": 0.02,
+    "data_addon_enabled": True,
+    "extended_data_model": False,
+    "phi_xi": 0.1,
+    "pi_clip": 10.0
+}
+
 
 def ensure_upload_dir() -> None:
     os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -111,6 +223,98 @@ def dataframe_to_scenarios(df: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
             "Unemployment_Rate": df[f"{METRIC_COLUMNS['Unemployment_Rate']}_{suffix}"].tolist() if f"{METRIC_COLUMNS['Unemployment_Rate']}_{suffix}" in df.columns else [],
         }
     return scenarios
+
+
+def find_latest_csv(search_dir: Path, within_seconds: int = 180) -> Optional[Path]:
+    """Find the most recently modified CSV in search_dir within the last within_seconds."""
+    import time
+    if not search_dir.exists():
+        return None
+    
+    latest_path = None
+    latest_time = 0.0
+    current_time = time.time()
+    
+    try:
+        for csv_file in search_dir.glob("**/*.csv"):
+            try:
+                mtime = csv_file.stat().st_mtime
+                if (current_time - mtime <= within_seconds) and (mtime > latest_time):
+                    latest_time = mtime
+                    latest_path = csv_file
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return latest_path
+
+
+def parse_single_scenario_df(df: pd.DataFrame) -> Optional[Dict[str, Any]]:
+    """Parse a dataframe that contains a single scenario (no suffix columns)."""
+    expected_cols = ["Year", "GWP", "Largest_Training_Run", "Goods_Automation", "RND_Automation", "Unemployment_Rate"]
+    if not all(col in df.columns for col in expected_cols):
+        return None
+    
+    return {
+        "GWP": df["GWP"].tolist(),
+        "Largest_Training_Run": df["Largest_Training_Run"].tolist(),
+        "Goods_Automation": df["Goods_Automation"].tolist(),
+        "RND_Automation": df["RND_Automation"].tolist(),
+        "Unemployment_Rate": df["Unemployment_Rate"].tolist(),
+    }
+
+
+def try_run_core_cli(title: str, overrides: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Run the simulation directly in-process and return the scenario data."""
+    params = dict(BASELINE_PARAMS)
+    params.update(overrides)
+    params["title"] = title
+
+    # Remove non-model parameters before instantiation
+    params.pop("color", None)
+
+    # Instantiate and run model
+    model = SimulateTakeOff(**params)
+    model.run_simulation()
+
+    # Extract data (logic mirrored from cli.py)
+    _YEAR_SHIFT = 3
+    if getattr(model, 't_cap', None) is not None:
+        idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+        years = model.timesteps[:idx_cap]
+        gwp_data = model.gwp[:idx_cap]
+        training_run_data = model.biggest_training_run[:idx_cap]
+        goods_automation = model.frac_tasks_automated_goods[:idx_cap] * 100
+        rnd_automation = model.frac_tasks_automated_rnd[:idx_cap] * 100
+        unemployment_rate = model.U[:idx_cap] / (model.labour[:idx_cap] + model.U[:idx_cap]) * 100 if model.unemployment_enabled else []
+    else:
+        years = model.timesteps
+        gwp_data = model.gwp
+        training_run_data = model.biggest_training_run
+        goods_automation = model.frac_tasks_automated_goods * 100
+        rnd_automation = model.frac_tasks_automated_rnd * 100
+        unemployment_rate = model.U / (model.labour + model.U) * 100 if model.unemployment_enabled else []
+
+    data = {
+        'Year': (years + _YEAR_SHIFT).tolist(),
+        'GWP': gwp_data.tolist(),
+        'Largest_Training_Run': [f"{val:.2e}" for val in training_run_data],
+        'Goods_Automation': goods_automation.tolist(),
+        'RND_Automation': rnd_automation.tolist(),
+    }
+    if model.unemployment_enabled and len(unemployment_rate) > 0:
+        data['Unemployment_Rate'] = unemployment_rate.tolist()
+
+    # Format into scenario dictionary
+    scenario = {
+        "label": title,
+        "GWP": data["GWP"],
+        "Largest_Training_Run": data["Largest_Training_Run"],
+        "Goods_Automation": data["Goods_Automation"],
+        "RND_Automation": data["RND_Automation"],
+        "Unemployment_Rate": data.get("Unemployment_Rate", []),
+    }
+    return scenario
 
 
 @app.get("/api/health")
@@ -192,34 +396,6 @@ def upload_model():
     return jsonify({"status": "ok", "id": model_id, "title": title})
 
 
-def generate_user_scenario_from_params(title: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    df = load_overlay_dataframe()
-
-    base_suffix = "plateau"
-    scenarios = dataframe_to_scenarios(df)
-    if base_suffix not in scenarios and len(scenarios) > 0:
-        base_suffix = next(iter(scenarios.keys()))
-
-    gwp_scale = float(params.get("gwp_scale", 1.02))
-    ltr_scale = float(params.get("ltr_scale", 1.10))
-    goods_auto_offset = float(params.get("goods_auto_offset", 0.5))
-    rnd_auto_offset = float(params.get("rnd_auto_offset", 0.5))
-    unemployment_offset = float(params.get("unemployment_offset", 0.2))
-
-    def safe_list(key: str) -> list:
-        return scenarios.get(base_suffix, {}).get(key, [])
-
-    generated = {
-        "label": title,
-        "GWP": [v * gwp_scale for v in safe_list("GWP")],
-        "Largest_Training_Run": [v * ltr_scale for v in safe_list("Largest_Training_Run")],
-        "Goods_Automation": [v + goods_auto_offset for v in safe_list("Goods_Automation")],
-        "RND_Automation": [v + rnd_auto_offset for v in safe_list("RND_Automation")],
-        "Unemployment_Rate": [v + unemployment_offset for v in safe_list("Unemployment_Rate")],
-    }
-    return generated
-
-
 @app.post("/api/run_model")
 def run_model():
     payload = request.get_json(silent=True) or {}
@@ -235,11 +411,8 @@ def run_model():
         params = payload.get("params") or payload
         title = str(params.get("title") or "Custom Scenario").strip() or "Custom Scenario"
 
-    scenario = generate_user_scenario_from_params(title, params)
-    USER_SCENARIOS[title] = scenario
-
     # Extract relevant parameters for sliders
-    extracted_params = {}
+    extracted_params: Dict[str, float] = {}
     param_keys = [
         "full_automation_requirements_training", "full_automation_requirements_runtime",
         "flop_gap_training", "flop_gap_runtime", "hardware_returns", "software_returns", "gamma_data"
@@ -250,6 +423,16 @@ def run_model():
         except (TypeError, ValueError):
             pass
 
+    # Run the real model via CLI with Big AI defaults + overrides and parse combined overlay CSV
+    try:
+        scenario = try_run_core_cli(title, extracted_params)
+    except Exception as e:
+        return jsonify({"error": f"Model execution failed: {str(e)}"}), 500
+
+    if not scenario:
+        return jsonify({"error": "Failed to run model and generate scenario data"}), 500
+
+    USER_SCENARIOS[title] = scenario
     USER_SCENARIOS_META[title] = {"parameters": extracted_params}
 
     return jsonify({"status": "ok", "title": title, "scenario": scenario, "parameters": extracted_params})

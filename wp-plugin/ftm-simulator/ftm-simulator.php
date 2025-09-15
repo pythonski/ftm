@@ -161,6 +161,10 @@ function ftm_simulator_shortcode($atts) {
             <div class="ftm-plot" id="ftm-plot-ltr"></div>
             <div class="ftm-plot" id="ftm-plot-unemployment"></div>
         </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+            <button id="ftm-add-custom-btn">Add custom scenario</button>
+            <button id="ftm-run-custom-btn" disabled>Run custom scenario</button>
+        </div>
         <div class="ftm-sliders" style="margin-top:16px;">
             <div class="ftm-sliders-title" style="font-weight:bold; margin-bottom:6px;">
                 Model parameters

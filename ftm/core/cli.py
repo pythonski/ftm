@@ -16,6 +16,16 @@ from .plotting import (
   _ensure_unique_legend,
 )
 
+NO_IMG = os.environ.get('FTM_NO_IMAGE_EXPORT', '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+def maybe_write_image(fig, path, **kwargs):
+  if NO_IMG:
+    return
+  try:
+    fig.write_image(path, **kwargs)
+  except Exception as e:
+    print(f"[cli] Skipping image export {path}: {e}")
+
 
 if __name__ == "__main__":
   parser = init_cli_arguments()
@@ -38,7 +48,7 @@ if __name__ == "__main__":
         models.append((title, m, color))
 
       _BASE_PLOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-      overlay_dir = os.path.join(_BASE_PLOT_DIR, 'overlay_plots')
+      overlay_dir = os.environ.get('FTM_OVERLAY_DIR', os.path.join(_BASE_PLOT_DIR, 'overlay_plots'))
       os.makedirs(overlay_dir, exist_ok=True)
 
       colors = plt.rcParams['axes.prop_cycle'].by_key()['color']
@@ -73,7 +83,7 @@ if __name__ == "__main__":
       fig.update_yaxes(type='log')
       fig.update_xaxes(dtick=5)
       fig.update_layout(title='GWP over time – overlay', template='plotly_white')
-      fig.write_image(os.path.join(overlay_dir, 'gwp.png'), width=1400, height=800)
+      maybe_write_image(fig, os.path.join(overlay_dir, 'gwp.png'), width=1400, height=800)
 
       fig = go.Figure()
       for idx, (name, m, color) in enumerate(models):
@@ -93,7 +103,7 @@ if __name__ == "__main__":
                         yaxis_title='Percentage of tasks automated',
                         legend=dict(x=0.02, y=0.98, xanchor='left', yanchor='top', 
                                    font=dict(size=16), bgcolor='rgba(255,255,255,0.8)'))
-      fig.write_image(os.path.join(overlay_dir, 'automation_percent.png'), width=1400, height=800)
+      maybe_write_image(fig, os.path.join(overlay_dir, 'automation_percent.png'), width=1400, height=800)
 
       fig = go.Figure()
       for idx, (name, m, color) in enumerate(models):
@@ -110,7 +120,7 @@ if __name__ == "__main__":
       fig.update_yaxes(type='log')
       fig.update_xaxes(dtick=5)
       fig.update_layout(title='Largest training run over time – overlay', template='plotly_white')
-      fig.write_image(os.path.join(overlay_dir, 'largest_training_run.png'), width=1400, height=800)
+      maybe_write_image(fig, os.path.join(overlay_dir, 'largest_training_run.png'), width=1400, height=800)
 
       fig = go.Figure()
       for idx, (name, m, color) in enumerate(models):
@@ -130,7 +140,7 @@ if __name__ == "__main__":
                                  line=dict(color=plot_color, dash='dot')))
       fig.update_xaxes(dtick=5)
       fig.update_layout(title='Electricity OPEX over time – overlay (2024 $)', template='plotly_white')
-      fig.write_image(os.path.join(overlay_dir, 'opex.png'), width=1400, height=800)
+      maybe_write_image(fig, os.path.join(overlay_dir, 'opex.png'), width=1400, height=800)
 
       unemployment_models = [(name, m, color) for name, m, color in models if m.unemployment_enabled]
       if unemployment_models:
@@ -151,7 +161,7 @@ if __name__ == "__main__":
         fig.update_layout(title='Unemployment Rate over time – overlay', template='plotly_white',
                           legend=dict(x=1.02, y=1, xanchor='left', yanchor='top'),
                           yaxis_title='Unemployment Rate (%)')
-        fig.write_image(os.path.join(overlay_dir, 'unemployment_rate.png'), width=1400, height=800)
+        maybe_write_image(fig, os.path.join(overlay_dir, 'unemployment_rate.png'), width=1400, height=800)
 
       # -------------------- NEW: Lollipop chart for 20% -> 100% automation duration --------------------
       # Collect durations (goods) and build a horizontal lollipop chart
@@ -215,7 +225,7 @@ if __name__ == "__main__":
           xaxis=dict(range=[0, x_max], zeroline=True, zerolinecolor='#888', dtick=1),
           margin=dict(l=180, r=40, t=60, b=60),
         )
-        fig.write_image(os.path.join(overlay_dir, 'automation_20_to_100_lollipop.png'), width=1200, height=800)
+        maybe_write_image(fig, os.path.join(overlay_dir, 'automation_20_to_100_lollipop.png'), width=1200, height=800)
 
       save_overlay_csv_data(models, overlay_dir, effective_t_cap)
       sys.exit(0)
@@ -234,6 +244,48 @@ if __name__ == "__main__":
     os.makedirs(plot_dir, exist_ok=True)
 
     model.run_simulation()
+
+    # NEW: Write a single combined CSV for this scenario to FTM_OVERLAY_DIR (or default)
+    overlay_base = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    overlay_out_dir = os.environ.get('FTM_OVERLAY_DIR', os.path.join(overlay_base, 'overlay_plots'))
+    os.makedirs(overlay_out_dir, exist_ok=True)
+
+    _YEAR_SHIFT = 3
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
+      years = model.timesteps[:idx_cap]
+      gwp_data = model.gwp[:idx_cap]
+      training_run_data = model.biggest_training_run[:idx_cap]
+      goods_automation = model.frac_tasks_automated_goods[:idx_cap] * 100
+      rnd_automation = model.frac_tasks_automated_rnd[:idx_cap] * 100
+      if model.unemployment_enabled:
+        unemployment_rate = model.U[:idx_cap] / (model.labour[:idx_cap] + model.U[:idx_cap]) * 100
+    else:
+      years = model.timesteps
+      gwp_data = model.gwp
+      training_run_data = model.biggest_training_run
+      goods_automation = model.frac_tasks_automated_goods * 100
+      rnd_automation = model.frac_tasks_automated_rnd * 100
+      if model.unemployment_enabled:
+        unemployment_rate = model.U / (model.labour + model.U) * 100
+
+    years_shifted = years + _YEAR_SHIFT
+    training_formatted = [f"{val:.2e}" for val in training_run_data]
+
+    import pandas as _pd  # local import to avoid global type reuse
+    data = {
+      'Year': years_shifted,
+      'GWP': gwp_data,
+      'Largest_Training_Run': training_formatted,
+      'Goods_Automation': (goods_automation.astype(int) if hasattr(goods_automation, 'astype') else goods_automation),
+      'RND_Automation': (rnd_automation.astype(int) if hasattr(rnd_automation, 'astype') else rnd_automation),
+    }
+    if model.unemployment_enabled:
+      data['Unemployment_Rate'] = (np.round(unemployment_rate, 1))
+
+    combined_df = _pd.DataFrame(data)
+    outfile = os.path.join(overlay_out_dir, f"{safe_title if title else 'scenario'}.csv")
+    combined_df.to_csv(outfile, index=False)
 
     _YEAR_SHIFT = 3
 

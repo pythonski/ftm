@@ -8,6 +8,8 @@
     scenarioSelect: document.getElementById('ftm-scenario-select'),
     uploadInput: document.getElementById('ftm-upload-input'),
     runBtn: document.getElementById('ftm-run-btn'),
+    addCustomBtn: document.getElementById('ftm-add-custom-btn'),
+    runCustomBtn: document.getElementById('ftm-run-custom-btn'),
     plots: {
       gwp: document.getElementById('ftm-plot-gwp'),
       automation: document.getElementById('ftm-plot-automation'),
@@ -38,7 +40,8 @@
       '#1f77b4', '#ff7f0e', '#2ca02c', '#d62728',
       '#9467bd', '#8c564b', '#e377c2', '#7f7f7f',
       '#bcbd22', '#17becf'
-    ]
+    ],
+    customEdit: null // { title: string, values: Record<paramKey, sliderPos> }
   };
 
   const PARAMETER_CONFIGS = {
@@ -233,6 +236,7 @@
     const sliderWrap = document.createElement('div');
     sliderWrap.style.position = 'relative';
     sliderWrap.style.width = '100%';
+    sliderWrap.style.paddingTop = state.customEdit ? '24px' : '0px';
     sliderWrap.style.paddingBottom = '56px';
 
     const slider = document.createElement('input');
@@ -243,19 +247,30 @@
     slider.step = '1';
     slider.value = '0';
 
+    // If editing a custom scenario, show a visible thumb and center sliders initially
+    const isEditing = !!state.customEdit;
+    if (isEditing) {
+      const existingPos = state.customEdit.values && state.customEdit.values[paramKey];
+      const initialPos = (typeof existingPos === 'number') ? existingPos : Math.round(maxPos / 2);
+      slider.value = String(initialPos);
+    }
+
+    const TRACK_HEIGHT_PX = 12;
+    const TICK_HEIGHT_PX = 18;
+
     slider.style.width = '100%';
     slider.style.appearance = 'none';
-    slider.style.height = '12px';
+    slider.style.height = TRACK_HEIGHT_PX + 'px';
     slider.style.borderRadius = '6px';
     slider.style.background = '#d9d9d9';
     slider.style.outline = 'none';
 
     const style = document.createElement('style');
     style.textContent = `
-      input[type="range"]::-webkit-slider-runnable-track { height: 12px; background: #d9d9d9; border-radius: 6px; }
-      input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 0; height: 0; background: transparent; border: none; margin-top: 0; }
-      input[type="range"]::-moz-range-track { height: 12px; background: #d9d9d9; border-radius: 6px; }
-      input[type="range"]::-moz-range-thumb { width: 0; height: 0; background: transparent; border: none; }
+      input[type="range"]::-webkit-slider-runnable-track { height: ${TRACK_HEIGHT_PX}px; background: #d9d9d9; border-radius: 6px; }
+      input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; ${isEditing ? 'width: 16px; height: 16px; background: #555; border-radius: 50%; border: 2px solid #fff; margin-top: -4px;' : 'width: 0; height: 0; background: transparent; border: none; margin-top: 0;'} }
+      input[type="range"]::-moz-range-track { height: ${TRACK_HEIGHT_PX}px; background: #d9d9d9; border-radius: 6px; }
+      input[type="range"]::-moz-range-thumb { ${isEditing ? 'width: 16px; height: 16px; background: #555; border-radius: 50%; border: 2px solid #fff;' : 'width: 0; height: 0; background: transparent; border: none;'} }
     `;
 
     const markers = document.createElement('div');
@@ -295,7 +310,7 @@
 
     const MAX_LANES = 3;
     const laneHeightsPx = 14; // vertical separation between lanes
-    const baseTopPx = 26;     // base top for first lane
+    const baseTopPx = 26;     // base top for first lane (below the slider)
     const separationPos = Math.max(1, Math.round(maxPos * 0.03)); // ~3% of slider length
     const lastPosByLane = new Array(MAX_LANES).fill(-Infinity);
 
@@ -315,9 +330,9 @@
         const tick = document.createElement('span');
         tick.style.position = 'absolute';
         tick.style.left = leftWithOffset;
-        tick.style.top = '-12px';
+        tick.style.top = `-${TICK_HEIGHT_PX}px`; // bottom of tick touches top of track
         tick.style.width = '4px';
-        tick.style.height = '24px';
+        tick.style.height = TICK_HEIGHT_PX + 'px';
         tick.style.background = state.colorByScenario[item.sKey] || '#333';
         tick.style.transform = 'translateX(-50%)';
 
@@ -335,6 +350,36 @@
         markers.appendChild(label);
       });
     });
+
+    // If editing, show a dynamic label above the slider thumb reflecting current value
+    let editValueLabel = null;
+    if (isEditing) {
+      editValueLabel = document.createElement('div');
+      editValueLabel.style.position = 'absolute';
+      editValueLabel.style.left = '0'; // will be positioned in update
+      editValueLabel.style.top = `-${TICK_HEIGHT_PX + 24}px`; // above the ticks
+      editValueLabel.style.transform = 'translateX(-50%)';
+      editValueLabel.style.fontSize = '12px';
+      editValueLabel.style.color = '#111';
+      editValueLabel.style.fontWeight = 'bold';
+      editValueLabel.style.whiteSpace = 'nowrap';
+      editValueLabel.style.pointerEvents = 'none';
+      markers.appendChild(editValueLabel);
+    }
+
+    const updateEditLabel = () => {
+      if (!isEditing || !editValueLabel) return;
+      const pos = Number(slider.value);
+      const leftPct = (pos / maxPos) * 100;
+      const val = sliderPosToValue(pos, config);
+      editValueLabel.style.left = `${leftPct}%`;
+      editValueLabel.textContent = config.format(val);
+      if (state.customEdit && state.customEdit.values) state.customEdit.values[paramKey] = pos;
+    };
+    if (isEditing) {
+      updateEditLabel();
+      slider.addEventListener('input', updateEditLabel);
+    }
 
     // removed numeric value label to the right (no thumb on slider)
     sliderWrap.appendChild(slider);
@@ -442,10 +487,61 @@
 
   async function runModel(id) {
     const res = await fetch(`${apiBase}/api/run_model`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
-    if (!res.ok) throw new Error('Run failed');
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({ error: 'Unknown error' }));
+      throw new Error(errorData.error || 'Run failed');
+    }
     const json = await res.json();
     return json;
   }
+
+  // Trigger custom scenario editing
+  el.addCustomBtn && el.addCustomBtn.addEventListener('click', () => {
+    const name = prompt('Enter a name for the custom scenario:');
+    if (!name) return;
+    state.customEdit = { title: String(name).trim(), values: {} };
+    if (el.runCustomBtn) el.runCustomBtn.disabled = false;
+    rebuildSliders();
+  });
+
+  // Run custom scenario with current slider values
+  el.runCustomBtn && el.runCustomBtn.addEventListener('click', async () => {
+    if (!state.customEdit) return;
+    const params = { title: state.customEdit.title };
+    for (const paramKey of Object.keys(PARAMETER_CONFIGS)) {
+      const cfg = PARAMETER_CONFIGS[paramKey];
+      const maxPos = (cfg.type === 'scientific') ? scientificMaxPos(cfg) : Math.round((cfg.range.max - cfg.range.min) / cfg.range.step);
+      const pos = typeof state.customEdit.values[paramKey] === 'number' ? state.customEdit.values[paramKey] : Math.round(maxPos / 2);
+      params[paramKey] = sliderPosToValue(pos, cfg);
+    }
+
+    el.runCustomBtn.disabled = true;
+    try {
+      const res = await fetch(`${apiBase}/api/run_model`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ params }) });
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({ error: 'Unknown error' }));
+        throw new Error(errorData.error || 'Run failed');
+      }
+      const json = await res.json();
+      if (json.error) {
+        throw new Error(json.error);
+      }
+      const key = json.title || `Scenario-${Date.now()}`;
+      state.userScenarios[key] = Object.assign({}, json.scenario, { label: key });
+      if (json.parameters) state.userParameters[key] = json.parameters;
+      assignColors();
+      state.selectedScenarios.add(key);
+      state.customEdit = null;
+      rebuildScenarioSelector();
+      rebuildSliders();
+      renderPlots();
+    } catch (err) {
+      console.error(err);
+      alert(`Model run failed: ${err.message}`);
+    } finally {
+      el.runCustomBtn.disabled = false;
+    }
+  });
 
   el.uploadInput.addEventListener('change', async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -470,6 +566,9 @@
     el.runBtn.disabled = true;
     try {
       const res = await runModel(state.pendingUpload.id);
+      if (res.error) {
+        throw new Error(res.error);
+      }
       const key = res.title || `Scenario-${Date.now()}`;
       state.userScenarios[key] = Object.assign({}, res.scenario, { label: key });
       if (res.parameters) state.userParameters[key] = res.parameters;
@@ -483,7 +582,7 @@
       el.runBtn.textContent = 'Run';
     } catch (err) {
       console.error(err);
-      alert('Run failed.');
+      alert(`Model run failed: ${err.message}`);
     } finally {
       el.runBtn.disabled = false;
     }

@@ -632,6 +632,10 @@ class SimulateTakeOff():
     self.state_def.U = self.state_var()
     self.state_def.V = self.state_var()
 
+    # --- Algorithmic trend diagnostics (annual) ---
+    self.state_def.software_annual_multiplier = self.state_var()
+    self.state_def.compute_requirement_divide_per_year = self.state_var()
+
   def create_simulation_state_automation(self):
     self.state_def.biggest_training_run = self.state_var()
     self.state_def.automatable_tasks_goods_no_tradeoff = self.state_var(dtype=int)
@@ -1610,6 +1614,8 @@ class SimulateTakeOff():
   ## REINVEST OUTPUT IN INPUTS
   def reinvest_output_in_inputs(self, t_idx):
     self.update_rnd(t_idx)
+    # Update algorithmic-trend diagnostics after R&D updates
+    self.update_algorithmic_trend(t_idx)
     self.allocate_fractional_inputs(t_idx)
     self.calculate_total_inputs(t_idx)
 
@@ -2099,6 +2105,34 @@ class SimulateTakeOff():
       self.largest_training_electricity_cost_real[t_idx] = 0.0
       self.runtime_energy_kwh[t_idx] = 0.0
       self.runtime_electricity_cost_real[t_idx] = 0.0
+
+  def update_algorithmic_trend(self, t_idx):
+    """Compute and print the annual algorithmic improvement implied by software.
+
+    Interpretation: if software rises by ×M per year, the compute required
+    to reach a fixed performance falls by ÷M per year.
+    """
+    try:
+      delta = int(round(1 / self.t_step))
+      if t_idx >= delta:
+        s_now = max(1e-12, float(self.software[t_idx]))
+        s_prev = max(1e-12, float(self.software[t_idx - delta]))
+        mult = s_now / s_prev
+        self.software_annual_multiplier[t_idx] = mult
+        # Divide-rate for required FLOPs at fixed performance
+        self.compute_requirement_divide_per_year[t_idx] = mult
+
+        t_year = self.index_to_time(t_idx)
+        is_year_boundary = abs(t_year - round(t_year)) < 1e-9
+        if is_year_boundary:
+          print(f"Year {int(t_year)}: Algorithmic gain ≈ ×{mult:.2f}/yr (requirements ÷{mult:.2f}/yr)")
+      else:
+        self.software_annual_multiplier[t_idx] = np.nan
+        self.compute_requirement_divide_per_year[t_idx] = np.nan
+    except Exception:
+      # Keep arrays valid in case of issues
+      self.software_annual_multiplier[t_idx] = np.nan
+      self.compute_requirement_divide_per_year[t_idx] = np.nan
 
   ###########################################################################
 
