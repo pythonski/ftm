@@ -334,6 +334,36 @@ if __name__ == "__main__":
     plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
 
+    # p(C): automation percentage as a function of compute (largest training run)
+    plt.figure(figsize=(14, 8), dpi=80)
+
+    # Slice to same horizon as automation percentage over time (full automation + 1 year and t_cap)
+    full_auto_year = model.timeline_metrics['automation_gns_100%']
+    idx_end_pc = model.t_idx if np.isnan(full_auto_year) else min(model.time_to_index(full_auto_year + 1), model.t_idx)
+    if getattr(model, 't_cap', None) is not None:
+      idx_cap_pc = min(model.time_to_index(model.t_cap), model.t_idx)
+      idx_end_pc = min(idx_end_pc, idx_cap_pc)
+
+    x_compute = model.biggest_training_run[:idx_end_pc]
+    y_goods_pc = model.frac_tasks_automated_goods[:idx_end_pc] * 100
+    y_rnd_pc = model.frac_tasks_automated_rnd[:idx_end_pc] * 100
+
+    goods_color = color if color is not None else 'blue'
+    rnd_color = color if color is not None else 'orange'
+
+    plt.plot(x_compute, y_goods_pc, label='Goods', color=goods_color)
+    plt.plot(x_compute, y_rnd_pc, label='R&D', color=rnd_color)
+
+    plt.xscale('log')
+    plt.ylabel('Percentage of tasks automated')
+    plt.xlabel('Largest training run (FLOP)')
+    plt.ylim(0, 100)
+    plt.title('Automation percentage vs compute p(C)')
+    _ensure_unique_legend()
+    plt.tight_layout()
+    plt.savefig(os.path.join(plot_dir, 'automation_percent_vs_compute.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+
     if model.unemployment_enabled:
       plot_unemployment_rate(model, save_path=os.path.join(plot_dir, 'unemployment_rate.png'), t_cap=getattr(model, 't_cap', None))
 
@@ -489,6 +519,36 @@ if __name__ == "__main__":
   _customise_axis(ax, t_cap=getattr(model, 't_cap', None))
 
   plt.savefig(os.path.join(plot_dir, 'automation_percent.png'), dpi=300, bbox_inches='tight')
+  plt.close('all')
+
+  # p(C): automation percentage as a function of compute (largest training run)
+  plt.figure(figsize=(14, 8), dpi=80)
+
+  # Slice to same horizon as automation percentage over time (full automation + 1 year and t_cap)
+  full_auto_year = model.timeline_metrics['automation_gns_100%']
+  idx_end_pc = model.t_idx if np.isnan(full_auto_year) else min(model.time_to_index(full_auto_year + 1), model.t_idx)
+  if getattr(model, 't_cap', None) is not None:
+    idx_cap_pc = min(model.time_to_index(model.t_cap), model.t_idx)
+    idx_end_pc = min(idx_end_pc, idx_cap_pc)
+
+  x_compute = model.biggest_training_run[:idx_end_pc]
+  y_goods_pc = model.frac_tasks_automated_goods[:idx_end_pc] * 100
+  y_rnd_pc = model.frac_tasks_automated_rnd[:idx_end_pc] * 100
+
+  goods_color = color if color is not None else 'blue'
+  rnd_color = color if color is not None else 'orange'
+
+  plt.plot(x_compute, y_goods_pc, label='Goods', color=goods_color)
+  plt.plot(x_compute, y_rnd_pc, label='R&D', color=rnd_color)
+
+  plt.xscale('log')
+  plt.ylabel('Percentage of tasks automated')
+  plt.xlabel('Largest training run (FLOP)')
+  plt.ylim(0, 100)
+  plt.title('Automation percentage vs compute p(C)')
+  _ensure_unique_legend()
+  plt.tight_layout()
+  plt.savefig(os.path.join(plot_dir, 'automation_percent_vs_compute.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
 
   if model.unemployment_enabled:

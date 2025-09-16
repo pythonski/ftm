@@ -10,6 +10,12 @@
     runBtn: document.getElementById('ftm-run-btn'),
     addCustomBtn: document.getElementById('ftm-add-custom-btn'),
     runCustomBtn: document.getElementById('ftm-run-custom-btn'),
+    addCustomCard: document.getElementById('ftm-add-custom-card'),
+    runCustomCard: document.getElementById('ftm-run-custom-card'),
+    gridWrapper: document.getElementById('ftm-grid-wrapper'),
+    gridPage1: document.getElementById('ftm-grid-page-1'),
+    gridPage2: document.getElementById('ftm-grid-page-2'),
+    gridToggle: document.getElementById('ftm-grid-toggle'),
     plots: {
       gwp: document.getElementById('ftm-plot-gwp'),
       automation: document.getElementById('ftm-plot-automation'),
@@ -19,7 +25,7 @@
     slidersContainer: document.getElementById('ftm-sliders-container')
   };
 
-  const PLOT_HEIGHT = 360;
+  const PLOT_HEIGHT = 460;
   try {
     el.plots.gwp.style.height = PLOT_HEIGHT + 'px';
     el.plots.automation.style.height = PLOT_HEIGHT + 'px';
@@ -41,7 +47,8 @@
       '#9467bd', '#8c564b', '#e377c2', '#7f7f7f',
       '#bcbd22', '#17becf'
     ],
-    customEdit: null // { title: string, values: Record<paramKey, sliderPos> }
+    customEdit: null, // { title: string, values: Record<paramKey, sliderPos> }
+    currentGridPage: 1
   };
 
   const PARAMETER_CONFIGS = {
@@ -98,6 +105,20 @@
   }
 
   function assignColors() {
+    // Fixed colors for base scenarios
+    const baseColors = {
+      'take_off': '#fedf9e',
+      'big_ai': '#f47d5b',
+      'plateau': '#b4dba2',
+      'race': '#6495ed'
+    };
+
+    // Assign fixed base colors first
+    Object.keys(baseColors).forEach((k) => {
+      state.colorByScenario[k] = baseColors[k];
+    });
+
+    // Assign colors to any remaining scenarios deterministically from palette
     const keys = Object.keys(state.scenarios).concat(Object.keys(state.userScenarios));
     let i = 0;
     for (const key of keys) {
@@ -105,9 +126,6 @@
         state.colorByScenario[key] = state.colorPalette[i % state.colorPalette.length];
         i++;
       }
-    }
-    for (const k of ['plateau','big_ai','race','take_off']) {
-      if (!state.colorByScenario[k]) state.colorByScenario[k] = state.colorPalette[(Object.keys(state.colorByScenario).length) % state.colorPalette.length];
     }
   }
 
@@ -117,6 +135,7 @@
     wrapper.style.display = 'inline-flex';
     wrapper.style.alignItems = 'center';
     wrapper.style.gap = '6px';
+    wrapper.className = 'ftm-sel-btn' + (state.selectedScenarios.has(key) ? ' is-selected' : '');
 
     const input = document.createElement('input');
     input.type = 'checkbox';
@@ -126,6 +145,7 @@
     input.addEventListener('change', () => {
       if (input.checked) state.selectedScenarios.add(key);
       else state.selectedScenarios.delete(key);
+      wrapper.classList.toggle('is-selected', input.checked);
       rebuildSliders();
       renderPlots();
     });
@@ -280,10 +300,14 @@
     markers.style.transform = 'translateY(-50%)';
     markers.style.width = '100%';
     markers.style.height = '0';
-    markers.style.pointerEvents = 'none';
+    markers.style.pointerEvents = isEditing ? 'none' : 'auto';
     
-    const scenarioOrder = ['plateau','big_ai','race','take_off'];
+    const baseKeys = ['plateau','big_ai','race','take_off'];
+    const selectedBase = baseKeys.filter((k) => state.selectedScenarios.has(k));
+    const selectedUsers = Array.from(state.selectedScenarios).filter((k) => !baseKeys.includes(k));
+    const scenarioOrder = selectedBase.concat(selectedUsers);
     const allParams = Object.assign({}, state.scenarioParameters, state.userParameters);
+    const allScenarios = Object.assign({}, state.scenarios, state.userScenarios);
 
     // Build positions and group duplicates to offset overlapping ticks
     const positions = [];
@@ -330,11 +354,14 @@
         const tick = document.createElement('span');
         tick.style.position = 'absolute';
         tick.style.left = leftWithOffset;
-        tick.style.top = `-${TICK_HEIGHT_PX}px`; // bottom of tick touches top of track
+        const tickTopPx = -(TICK_HEIGHT_PX + Math.floor(TRACK_HEIGHT_PX / 2));
+        tick.style.top = `${tickTopPx}px`; // bottom of tick touches slider track
         tick.style.width = '4px';
         tick.style.height = TICK_HEIGHT_PX + 'px';
         tick.style.background = state.colorByScenario[item.sKey] || '#333';
         tick.style.transform = 'translateX(-50%)';
+        const scenarioLabel = (allScenarios[item.sKey] && (allScenarios[item.sKey].label || item.sKey)) || item.sKey;
+        tick.title = scenarioLabel;
 
         const label = document.createElement('div');
         label.style.position = 'absolute';
@@ -452,6 +479,36 @@
     Plotly.react(el.plots.automation, traces.automation, layoutAutomation, commonConfig);
     Plotly.react(el.plots.ltr, traces.ltr, layoutLTR, commonConfig);
     Plotly.react(el.plots.unemp, traces.unemp, layoutUnemp, commonConfig);
+
+    // Initialize/refresh second page placeholders
+    const placeholderLayout = Object.assign({}, commonLayout, { title: 'Coming soon', xaxis: { visible: false }, yaxis: { visible: false } });
+    const placeholderData = [];
+    const p2a = document.getElementById('ftm-plot2-a');
+    const p2b = document.getElementById('ftm-plot2-b');
+    const p2c = document.getElementById('ftm-plot2-c');
+    const p2d = document.getElementById('ftm-plot2-d');
+    if (p2a && p2b && p2c && p2d) {
+      Plotly.react(p2a, placeholderData, Object.assign({}, placeholderLayout, { title: 'Placeholder A' }), commonConfig);
+      Plotly.react(p2b, placeholderData, Object.assign({}, placeholderLayout, { title: 'Placeholder B' }), commonConfig);
+      Plotly.react(p2c, placeholderData, Object.assign({}, placeholderLayout, { title: 'Placeholder C' }), commonConfig);
+      Plotly.react(p2d, placeholderData, Object.assign({}, placeholderLayout, { title: 'Placeholder D' }), commonConfig);
+    }
+  }
+
+  // Toggle between grid pages
+  if (el.gridToggle && el.gridPage1 && el.gridPage2) {
+    const updateGridPage = () => {
+      const onFirst = state.currentGridPage === 1;
+      el.gridPage1.style.display = onFirst ? '' : 'none';
+      el.gridPage2.style.display = onFirst ? 'none' : '';
+      el.gridToggle.textContent = onFirst ? '->' : '<-';
+      el.gridToggle.setAttribute('aria-label', onFirst ? 'Next page' : 'Previous page');
+    };
+    el.gridToggle.addEventListener('click', () => {
+      state.currentGridPage = state.currentGridPage === 1 ? 2 : 1;
+      updateGridPage();
+    });
+    updateGridPage();
   }
 
   async function fetchOverlay() {
@@ -501,8 +558,30 @@
     if (!name) return;
     state.customEdit = { title: String(name).trim(), values: {} };
     if (el.runCustomBtn) el.runCustomBtn.disabled = false;
+    if (el.runCustomCard) {
+      el.runCustomCard.classList.remove('is-disabled');
+      el.runCustomCard.setAttribute('aria-disabled', 'false');
+    }
     rebuildSliders();
   });
+
+  // Make card wrappers clickable and synced with disabled state
+  if (el.addCustomCard && el.addCustomBtn) {
+    el.addCustomCard.addEventListener('click', () => { el.addCustomBtn.click(); });
+    el.addCustomCard.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); el.addCustomBtn.click(); }});
+  }
+  if (el.runCustomCard && el.runCustomBtn) {
+    const updateRunCardDisabled = () => {
+      const disabled = el.runCustomBtn.disabled;
+      el.runCustomCard.classList.toggle('is-disabled', disabled);
+      el.runCustomCard.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+    };
+    el.runCustomCard.addEventListener('click', () => { if (!el.runCustomBtn.disabled) el.runCustomBtn.click(); });
+    el.runCustomCard.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && !el.runCustomBtn.disabled) { ev.preventDefault(); el.runCustomBtn.click(); }});
+    const mo = new MutationObserver(updateRunCardDisabled);
+    mo.observe(el.runCustomBtn, { attributes: true, attributeFilter: ['disabled'] });
+    updateRunCardDisabled();
+  }
 
   // Run custom scenario with current slider values
   el.runCustomBtn && el.runCustomBtn.addEventListener('click', async () => {
@@ -528,10 +607,14 @@
       }
       const key = json.title || `Scenario-${Date.now()}`;
       state.userScenarios[key] = Object.assign({}, json.scenario, { label: key });
-      if (json.parameters) state.userParameters[key] = json.parameters;
+      state.userParameters[key] = (json.parameters && typeof json.parameters === 'object') ? json.parameters : params;
       assignColors();
       state.selectedScenarios.add(key);
       state.customEdit = null;
+      if (el.runCustomCard) {
+        el.runCustomCard.classList.add('is-disabled');
+        el.runCustomCard.setAttribute('aria-disabled', 'true');
+      }
       rebuildScenarioSelector();
       rebuildSliders();
       renderPlots();

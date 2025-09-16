@@ -54,7 +54,7 @@ function ftm_simulator_shortcode($atts) {
     ?>
     <style>
     #<?php echo esc_attr($wrapper_id); ?> {
-        max-width: 1200px;
+        max-width: 1400px;
         margin: 20px auto;
         font-family: Arial, sans-serif;
     }
@@ -68,21 +68,46 @@ function ftm_simulator_shortcode($atts) {
     #<?php echo esc_attr($wrapper_id); ?> .ftm-scenario-select {
         display: flex;
         flex-wrap: wrap;
-        gap: 12px;
+        gap: 14px;
         margin-top: 6px;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-grid-wrapper {
+        position: relative;
     }
     #<?php echo esc_attr($wrapper_id); ?> .ftm-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
         grid-template-rows: auto auto;
-        gap: 16px;
+        gap: 20px;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-grid-toggle {
+        position: absolute;
+        top: 50%;
+        right: -18px;
+        transform: translateY(-50%);
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        border: 1px solid #e0e0e0;
+        background: #fff;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+        cursor: pointer;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 16px;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-grid-toggle:hover {
+        border-color: #d0d0d0;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.1);
     }
     #<?php echo esc_attr($wrapper_id); ?> .ftm-plot {
         border: 1px solid #e0e0e0;
-        padding: 8px;
-        border-radius: 6px;
+        padding: 12px;
+        border-radius: 8px;
         background: #fff;
-        min-height: 360px;
+        min-height: 460px;
     }
     #<?php echo esc_attr($wrapper_id); ?> .ftm-upload {
         display: inline-flex;
@@ -142,28 +167,121 @@ function ftm_simulator_shortcode($atts) {
     #<?php echo esc_attr($wrapper_id); ?> .ftm-tooltip p { margin: 0 0 8px 0; line-height: 1.35; }
     #<?php echo esc_attr($wrapper_id); ?> .ftm-tooltip p:last-child { margin-bottom: 0; }
     #<?php echo esc_attr($wrapper_id); ?> .ftm-tooltip strong { font-weight: normal; }
+
+    /* Toolbar row combining scenario selector and action cards */
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-toolbar-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-top: 12px;
+    }
+
+    /* Scenario selector as button-like toggles */
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-sel-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border: 1px solid #e0e0e0;
+        border-radius: 18px;
+        background: #fff;
+        font-size: 14px;
+        line-height: 1;
+        cursor: pointer;
+        user-select: none;
+        transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-sel-btn:hover {
+        border-color: #d0d0d0;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-sel-btn.is-selected {
+        background: #f7f7f7;
+        border-color: #c8c8c8;
+        box-shadow: inset 0 0 0 1px rgba(0,0,0,0.04);
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-sel-btn input[type="checkbox"] {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+        width: 0;
+        height: 0;
+        margin: 0;
+        padding: 0;
+    }
+
+    /* Card-style clickable buttons for custom scenario actions */
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-card-button {
+        display: inline-flex;
+        align-items: center;
+        padding: 10px 14px;
+        border: 1px solid #e0e0e0;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+        cursor: pointer;
+        transition: box-shadow 140ms ease, border-color 140ms ease, transform 80ms ease;
+        user-select: none;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-card-button:hover {
+        border-color: #d0d0d0;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-card-button:active {
+        transform: translateY(1px);
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-card-button.is-disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+        box-shadow: none;
+    }
+    #<?php echo esc_attr($wrapper_id); ?> .ftm-card-button button {
+        background: transparent;
+        border: none;
+        padding: 0;
+        margin: 0;
+        font: inherit;
+        color: inherit;
+        pointer-events: none;
+    }
     </style>
 
     <div id="<?php echo esc_attr($wrapper_id); ?>" data-api-base="<?php echo esc_attr(esc_url_raw(apply_filters('ftm_simulator_api_base', 'http://127.0.0.1:5000'))); ?>">
         <div class="ftm-controls">
-            <div>
-                <strong>Scenarios:</strong>
-                <div class="ftm-scenario-select" id="ftm-scenario-select"></div>
-            </div>
             <div style="margin-left:auto" class="ftm-upload">
                 <input type="file" id="ftm-upload-input" accept="application/json" />
                 <button id="ftm-run-btn" disabled>Run</button>
             </div>
         </div>
-        <div class="ftm-grid">
-            <div class="ftm-plot" id="ftm-plot-gwp"></div>
-            <div class="ftm-plot" id="ftm-plot-automation"></div>
-            <div class="ftm-plot" id="ftm-plot-ltr"></div>
-            <div class="ftm-plot" id="ftm-plot-unemployment"></div>
+        <div class="ftm-grid-wrapper" id="ftm-grid-wrapper">
+            <div class="ftm-grid ftm-grid-page" id="ftm-grid-page-1">
+                <div class="ftm-plot" id="ftm-plot-gwp"></div>
+                <div class="ftm-plot" id="ftm-plot-automation"></div>
+                <div class="ftm-plot" id="ftm-plot-ltr"></div>
+                <div class="ftm-plot" id="ftm-plot-unemployment"></div>
+            </div>
+            <div class="ftm-grid ftm-grid-page" id="ftm-grid-page-2" style="display:none;">
+                <div class="ftm-plot" id="ftm-plot2-a"></div>
+                <div class="ftm-plot" id="ftm-plot2-b"></div>
+                <div class="ftm-plot" id="ftm-plot2-c"></div>
+                <div class="ftm-plot" id="ftm-plot2-d"></div>
+            </div>
+            <button id="ftm-grid-toggle" class="ftm-grid-toggle" type="button" aria-label="Next page">-&gt;</button>
         </div>
-        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
-            <button id="ftm-add-custom-btn">Add custom scenario</button>
-            <button id="ftm-run-custom-btn" disabled>Run custom scenario</button>
+        <div class="ftm-toolbar-row">
+            <div>
+                <strong style="display:block; margin-bottom:6px;">Scenarios:</strong>
+                <div class="ftm-scenario-select" id="ftm-scenario-select"></div>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                <div class="ftm-card-button" id="ftm-add-custom-card" role="button" tabindex="0" aria-disabled="false">
+                    <button id="ftm-add-custom-btn">Add custom scenario</button>
+                </div>
+                <div class="ftm-card-button is-disabled" id="ftm-run-custom-card" role="button" tabindex="0" aria-disabled="true">
+                    <button id="ftm-run-custom-btn" disabled>Run custom scenario</button>
+                </div>
+            </div>
         </div>
         <div class="ftm-sliders" style="margin-top:16px;">
             <div class="ftm-sliders-title" style="font-weight:bold; margin-bottom:6px;">
