@@ -364,6 +364,51 @@ if __name__ == "__main__":
     plt.savefig(os.path.join(plot_dir, 'automation_percent_vs_compute.png'), dpi=300, bbox_inches='tight')
     plt.close('all')
 
+    # Task training FLOPs thresholds from AGI requirements and FLOP gap
+    try:
+      thresholds_goods = np.asarray(model.automation_training_flops_goods)[1:]
+      thresholds_rnd = np.asarray(model.automation_training_flops_rnd)[1:]
+
+      # X as task quantile in percent (exclude initial compute-only task at index 0)
+      q_goods = (np.arange(1, len(thresholds_goods) + 1) / len(thresholds_goods)) * 100.0
+      q_rnd = (np.arange(1, len(thresholds_rnd) + 1) / len(thresholds_rnd)) * 100.0
+
+      plt.figure(figsize=(14, 8), dpi=80)
+      goods_color = color if color is not None else 'blue'
+      rnd_color = color if color is not None else 'orange'
+      plt.plot(q_goods, thresholds_goods, label='Goods', color=goods_color)
+      plt.plot(q_rnd, thresholds_rnd, label='R&D', color=rnd_color)
+      plt.yscale('log')
+      plt.xlabel('Task quantile (%)')
+      plt.ylabel('Training FLOPs required')
+      plt.title('Task training FLOPs thresholds from AGI requirements and FLOP gap')
+      _ensure_unique_legend()
+      plt.tight_layout()
+      plt.savefig(os.path.join(plot_dir, 'task_thresholds_training.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+
+      # p(C) from thresholds: fraction of tasks automatable vs compute threshold (log x-axis)
+      xg = np.sort(thresholds_goods)
+      yg = (np.arange(1, len(xg) + 1) / len(xg)) * 100.0
+      xr = np.sort(thresholds_rnd)
+      yr = (np.arange(1, len(xr) + 1) / len(xr)) * 100.0
+
+      plt.figure(figsize=(14, 8), dpi=80)
+      plt.step(xg, yg, where='post', label='Goods', color=goods_color)
+      plt.step(xr, yr, where='post', label='R&D', color=rnd_color)
+      plt.xscale('log')
+      plt.xlabel('Compute C (training FLOPs)')
+      plt.ylabel('Automatable tasks (%)')
+      plt.title('p(C): fraction of tasks automatable vs compute (from thresholds)')
+      _ensure_unique_legend()
+      plt.tight_layout()
+      plt.savefig(os.path.join(plot_dir, 'pC_thresholds_training.png'), dpi=300, bbox_inches='tight')
+      plt.close('all')
+
+    except Exception as _e:
+      # Non-fatal: skip thresholds plot if arrays unavailable
+      pass
+
     if model.unemployment_enabled:
       plot_unemployment_rate(model, save_path=os.path.join(plot_dir, 'unemployment_rate.png'), t_cap=getattr(model, 't_cap', None))
 
@@ -550,6 +595,32 @@ if __name__ == "__main__":
   plt.tight_layout()
   plt.savefig(os.path.join(plot_dir, 'automation_percent_vs_compute.png'), dpi=300, bbox_inches='tight')
   plt.close('all')
+
+  # Task training FLOPs thresholds from AGI requirements and FLOP gap
+  try:
+    thresholds_goods = np.asarray(model.automation_training_flops_goods)[1:]
+    thresholds_rnd = np.asarray(model.automation_training_flops_rnd)[1:]
+
+    # X as task quantile in percent (exclude initial compute-only task at index 0)
+    q_goods = (np.arange(1, len(thresholds_goods) + 1) / len(thresholds_goods)) * 100.0
+    q_rnd = (np.arange(1, len(thresholds_rnd) + 1) / len(thresholds_rnd)) * 100.0
+
+    plt.figure(figsize=(14, 8), dpi=80)
+    goods_color = color if color is not None else 'blue'
+    rnd_color = color if color is not None else 'orange'
+    plt.plot(q_goods, thresholds_goods, label='Goods', color=goods_color)
+    plt.plot(q_rnd, thresholds_rnd, label='R&D', color=rnd_color)
+    plt.yscale('log')
+    plt.xlabel('Task quantile (%)')
+    plt.ylabel('Training FLOPs required')
+    plt.title('Task training FLOPs thresholds from AGI requirements and FLOP gap')
+    _ensure_unique_legend()
+    plt.tight_layout()
+    plt.savefig(os.path.join(plot_dir, 'task_thresholds_training.png'), dpi=300, bbox_inches='tight')
+    plt.close('all')
+  except Exception as _e:
+    # Non-fatal: skip thresholds plot if arrays unavailable
+    pass
 
   if model.unemployment_enabled:
     plot_unemployment_rate(model, save_path=os.path.join(plot_dir, 'unemployment_rate.png'), t_cap=getattr(model, 't_cap', None))
