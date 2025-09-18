@@ -1,0 +1,17 @@
+runtime: python311
+service: ftm-simulator-api
+
+env_variables:
+  HOST: 0.0.0.0
+  PORT: 8080
+  FTM_OVERLAY_CSV: /app/ftm/overlay_plots/combined_overlay_data.csv
+  FTM_UPLOAD_DIR: /app/ftm/uploads
+
+automatic_scaling:
+  min_instances: 0
+  max_instances: 10
+  target_cpu_utilization: 0.6
+
+resources:
+  cpu: 1
+  memory_gb: 2
