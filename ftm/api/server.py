@@ -1,23 +1,55 @@
+# server.py
 import os
 import sys
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 import json
 import uuid
+import time
 from typing import Dict, Any, Optional
 from pathlib import Path
 
-from flask import Flask, jsonify, request  # type: ignore
-from flask_cors import CORS  # type: ignore
-import pandas as pd  # type: ignore
+from flask import Flask, jsonify, request, make_response  # updated
+from flask_cors import CORS
+from werkzeug.middleware.proxy_fix import ProxyFix          # new
+import pandas as pd
 import numpy as np
 
+# Make local repo importable as before
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 from ftm.core.model import SimulateTakeOff
 
+# Ensure upload directory exists when module loads
+def ensure_upload_dir() -> None:
+    # Kept, but uploads will not be persisted anymore in this version
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+# Upload directory will be ensured after constants are defined
+
+# ------------------------------------------------------------------------------------
+# App and CORS
+# ------------------------------------------------------------------------------------
 app = Flask(__name__)
-CORS(app, resources={r"/api/*": {"origins": "*"}})
+# Trust proxy headers so request.is_secure works behind Cloud Run
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
-# Resolve paths inside the container or local dev
+# Secret for signing cookies. Override in prod.
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", uuid.uuid4().hex)
+
+# Session cookie config
+SESSION_COOKIE_NAME = os.environ.get("SESSION_COOKIE_NAME", "ftm_sid")
+SESSION_COOKIE_SAMESITE = os.environ.get("SESSION_COOKIE_SAMESITE", "Lax")
+SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "true").lower() == "true"
+SESSION_TTL_SECONDS = int(os.environ.get("SESSION_TTL_SECONDS", "7200"))  # 2 hours default
+
+# CORS. If you host frontend on a different origin, set FRONTEND_ORIGIN to that URL.
+FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN")
+if FRONTEND_ORIGIN:
+    CORS(app, resources={r"/api/*": {"origins": FRONTEND_ORIGIN}}, supports_credentials=True)
+else:
+    CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+# ------------------------------------------------------------------------------------
+# Paths and constants (unchanged)
+# ------------------------------------------------------------------------------------
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DATA_CSV_PATH = os.environ.get(
     "FTM_OVERLAY_CSV",
@@ -26,10 +58,8 @@ DATA_CSV_PATH = os.environ.get(
 UPLOAD_DIR = os.environ.get("FTM_UPLOAD_DIR", os.path.join(REPO_ROOT, "uploads"))
 BASELINE_JSON_PATH = os.path.join(REPO_ROOT, "scenarios", "baseline.json")
 
-# In-memory stores for simplicity
-PENDING_MODELS: Dict[str, Dict[str, Any]] = {}
-USER_SCENARIOS: Dict[str, Dict[str, Any]] = {}
-USER_SCENARIOS_META: Dict[str, Dict[str, Any]] = {}
+# Ensure upload directory exists after constants are set
+ensure_upload_dir()
 
 DEFAULT_SCENARIO_LABELS = {
     "plateau": "Plateau",
@@ -38,7 +68,6 @@ DEFAULT_SCENARIO_LABELS = {
     "take_off": "Take-Off",
 }
 
-# Defaults for sliders (from scenario JSONs)
 SCENARIO_PARAM_DEFAULTS: Dict[str, Dict[str, float]] = {
     "plateau": {
         "full_automation_requirements_training": 8e40,
@@ -89,6 +118,8 @@ METRIC_COLUMNS = {
 KNOWN_SUFFIXES = ["plateau", "big_ai", "race", "take_off"]
 
 BASELINE_PARAMS: Dict[str, Any] = {
+    # ... keep your baseline dict exactly as before ...
+    # no changes needed here
     "title": "Big AI",
     "full_automation_requirements_training": 4e36,
     "flop_gap_training": 1e8,
@@ -193,24 +224,56 @@ BASELINE_PARAMS: Dict[str, Any] = {
     "pi_clip": 10.0
 }
 
+# ------------------------------------------------------------------------------------
+# Per-session in-memory store. Nothing is persisted. Entries are pruned by TTL.
+# ------------------------------------------------------------------------------------
+SESSION_STORES: Dict[str, Dict[str, Any]] = {}
+SESSION_LAST_SEEN: Dict[str, float] = {}
 
-def ensure_upload_dir() -> None:
-    os.makedirs(UPLOAD_DIR, exist_ok=True)
+def _get_or_create_sid() -> str:
+    sid = request.cookies.get(SESSION_COOKIE_NAME)
+    if not sid:
+        sid = uuid.uuid4().hex
+    SESSION_LAST_SEEN[sid] = time.time()
+    return sid
 
+def _get_store(sid: str) -> Dict[str, Any]:
+    return SESSION_STORES.setdefault(sid, {
+        "pending_models": {},    # model_id -> {id, title, params}
+        "user_scenarios": {},    # title -> scenario dict
+        "user_parameters": {},   # title -> extracted_params
+    })
 
+def _prune_sessions() -> None:
+    now = time.time()
+    expired = [sid for sid, ts in SESSION_LAST_SEEN.items() if now - ts > SESSION_TTL_SECONDS]
+    for sid in expired:
+        SESSION_LAST_SEEN.pop(sid, None)
+        SESSION_STORES.pop(sid, None)
+
+def _with_cookie(response, sid: str):
+    response.set_cookie(
+        SESSION_COOKIE_NAME, sid,
+        httponly=True,
+        secure=SESSION_COOKIE_SECURE,
+        samesite=SESSION_COOKIE_SAMESITE,
+        max_age=None
+    )
+    return response
+
+# ------------------------------------------------------------------------------------
+# Helpers from your original code
+# ------------------------------------------------------------------------------------
 def load_overlay_dataframe() -> pd.DataFrame:
     if not os.path.exists(DATA_CSV_PATH):
         raise FileNotFoundError(f"Overlay CSV not found at {DATA_CSV_PATH}")
     df = pd.read_csv(DATA_CSV_PATH)
     return df
 
-
 def dataframe_to_scenarios(df: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
     scenarios: Dict[str, Dict[str, Any]] = {}
-
-    # Use known suffixes; include scenario if any metric column for the suffix exists
     for suffix in KNOWN_SUFFIXES:
-        has_any = any((f"{metric}_{suffix}" in df.columns) for metric in METRIC_COLUMNS.values())
+        has_any = any((f"{METRIC_COLUMNS['GWP']}_{suffix}" in df.columns) for metric in METRIC_COLUMNS.values())
         if not has_any:
             continue
         label = DEFAULT_SCENARIO_LABELS.get(suffix, suffix.replace("_", " ").title())
@@ -224,37 +287,10 @@ def dataframe_to_scenarios(df: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
         }
     return scenarios
 
-
-def find_latest_csv(search_dir: Path, within_seconds: int = 180) -> Optional[Path]:
-    """Find the most recently modified CSV in search_dir within the last within_seconds."""
-    import time
-    if not search_dir.exists():
-        return None
-    
-    latest_path = None
-    latest_time = 0.0
-    current_time = time.time()
-    
-    try:
-        for csv_file in search_dir.glob("**/*.csv"):
-            try:
-                mtime = csv_file.stat().st_mtime
-                if (current_time - mtime <= within_seconds) and (mtime > latest_time):
-                    latest_time = mtime
-                    latest_path = csv_file
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return latest_path
-
-
 def parse_single_scenario_df(df: pd.DataFrame) -> Optional[Dict[str, Any]]:
-    """Parse a dataframe that contains a single scenario (no suffix columns)."""
     expected_cols = ["Year", "GWP", "Largest_Training_Run", "Goods_Automation", "RND_Automation", "Unemployment_Rate"]
     if not all(col in df.columns for col in expected_cols):
         return None
-    
     return {
         "GWP": df["GWP"].tolist(),
         "Largest_Training_Run": df["Largest_Training_Run"].tolist(),
@@ -263,21 +299,14 @@ def parse_single_scenario_df(df: pd.DataFrame) -> Optional[Dict[str, Any]]:
         "Unemployment_Rate": df["Unemployment_Rate"].tolist(),
     }
 
-
 def try_run_core_cli(title: str, overrides: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Run the simulation directly in-process and return the scenario data."""
     params = dict(BASELINE_PARAMS)
     params.update(overrides)
     params["title"] = title
-
-    # Remove non-model parameters before instantiation
     params.pop("color", None)
-
-    # Instantiate and run model
     model = SimulateTakeOff(**params)
     model.run_simulation()
 
-    # Extract data (logic mirrored from cli.py)
     _YEAR_SHIFT = 3
     if getattr(model, 't_cap', None) is not None:
         idx_cap = min(model.time_to_index(model.t_cap), model.t_idx)
@@ -295,41 +324,38 @@ def try_run_core_cli(title: str, overrides: Dict[str, Any]) -> Optional[Dict[str
         rnd_automation = model.frac_tasks_automated_rnd * 100
         unemployment_rate = model.U / (model.labour + model.U) * 100 if model.unemployment_enabled else []
 
-    data = {
-        'Year': (years + _YEAR_SHIFT).tolist(),
-        'GWP': gwp_data.tolist(),
-        'Largest_Training_Run': [f"{val:.2e}" for val in training_run_data],
-        'Goods_Automation': goods_automation.tolist(),
-        'RND_Automation': rnd_automation.tolist(),
-    }
-    if model.unemployment_enabled and len(unemployment_rate) > 0:
-        data['Unemployment_Rate'] = unemployment_rate.tolist()
-
-    # Format into scenario dictionary
     scenario = {
         "label": title,
-        "GWP": data["GWP"],
-        "Largest_Training_Run": data["Largest_Training_Run"],
-        "Goods_Automation": data["Goods_Automation"],
-        "RND_Automation": data["RND_Automation"],
-        "Unemployment_Rate": data.get("Unemployment_Rate", []),
+        "GWP": gwp_data.tolist(),
+        "Largest_Training_Run": [f"{val:.2e}" for val in training_run_data],
+        "Goods_Automation": goods_automation.tolist(),
+        "RND_Automation": rnd_automation.tolist(),
+        "Unemployment_Rate": unemployment_rate.tolist() if len(unemployment_rate) > 0 else [],
     }
     return scenario
 
+# ------------------------------------------------------------------------------------
+# Routes
+# ------------------------------------------------------------------------------------
+@app.before_request
+def _touch_and_prune():
+    _prune_sessions()
 
 @app.get("/api/health")
 def health():
-    return jsonify({"status": "ok"})
-
+    sid = _get_or_create_sid()
+    resp = make_response(jsonify({"status": "ok"}))
+    return _with_cookie(resp, sid)
 
 @app.get("/api/overlay_data")
 def get_overlay_data():
+    sid = _get_or_create_sid()
+    store = _get_store(sid)
     try:
         df = load_overlay_dataframe()
         years = df["Year"].tolist() if "Year" in df.columns else []
         scenarios = dataframe_to_scenarios(df)
 
-        # Ensure all four scenarios are present; fill missing ones by copying a baseline
         baseline_key = "race" if "race" in scenarios else (next(iter(scenarios.keys())) if scenarios else None)
         for suffix in KNOWN_SUFFIXES:
             if suffix not in scenarios:
@@ -347,107 +373,115 @@ def get_overlay_data():
                 else:
                     scenarios[suffix] = {"label": label, "GWP": [], "Largest_Training_Run": [], "Goods_Automation": [], "RND_Automation": [], "Unemployment_Rate": []}
 
-        # Build parameter metadata for base scenarios
         scenario_parameters = {key: SCENARIO_PARAM_DEFAULTS.get(key, {}) for key in KNOWN_SUFFIXES}
 
-        return jsonify({
+        payload = {
             "years": years,
             "scenarios": scenarios,
-            "user_scenarios": USER_SCENARIOS,
+            "user_scenarios": store["user_scenarios"],
             "scenario_parameters": scenario_parameters,
-            "user_parameters": {k: v.get("parameters", {}) for k, v in USER_SCENARIOS_META.items()},
-        })
+            "user_parameters": store["user_parameters"],
+        }
+        resp = make_response(jsonify(payload))
+        return _with_cookie(resp, sid)
     except Exception as exc:
-        return jsonify({"error": str(exc)}), 500
-
+        resp = make_response(jsonify({"error": str(exc)}), 500)
+        return _with_cookie(resp, sid)
 
 @app.post("/api/upload_model")
 def upload_model():
-    ensure_upload_dir()
+    sid = _get_or_create_sid()
+    store = _get_store(sid)
     content_type = request.headers.get("Content-Type", "")
 
-    model_data: Dict[str, Any]
     try:
         if content_type.startswith("application/json"):
             model_data = request.get_json(force=True, silent=False) or {}
         else:
             if "file" not in request.files:
-                return jsonify({"error": "Missing file 'file' in upload"}), 400
+                resp = make_response(jsonify({"error": "Missing file 'file' in upload"}), 400)
+                return _with_cookie(resp, sid)
             file = request.files["file"]
             if not file.filename.lower().endswith(".json"):
-                return jsonify({"error": "Only .json files are accepted"}), 400
+                resp = make_response(jsonify({"error": "Only .json files are accepted"}), 400)
+                return _with_cookie(resp, sid)
             model_data = json.loads(file.read().decode("utf-8"))
     except Exception as exc:
-        return jsonify({"error": f"Invalid JSON: {exc}"}), 400
+        resp = make_response(jsonify({"error": f"Invalid JSON: {exc}"}), 400)
+        return _with_cookie(resp, sid)
 
-    title = str(model_data.get("title") or model_data.get("name") or "Custom Scenario").strip()
-    if not title:
-        title = "Custom Scenario"
+    title = str(model_data.get("title") or model_data.get("name") or "Custom Scenario").strip() or "Custom Scenario"
     model_id = str(uuid.uuid4())
 
-    try:
-        with open(os.path.join(UPLOAD_DIR, f"{model_id}.json"), "w", encoding="utf-8") as f:
-            json.dump(model_data, f)
-    except Exception:
-        pass
+    # Do NOT persist to disk. Fully ephemeral.
+    store["pending_models"][model_id] = {"id": model_id, "title": title, "params": model_data}
 
-    PENDING_MODELS[model_id] = {"id": model_id, "title": title, "params": model_data}
-
-    return jsonify({"status": "ok", "id": model_id, "title": title})
-
+    resp = make_response(jsonify({"status": "ok", "id": model_id, "title": title}))
+    return _with_cookie(resp, sid)
 
 @app.post("/api/run_model")
 def run_model():
+    sid = _get_or_create_sid()
+    store = _get_store(sid)
     payload = request.get_json(silent=True) or {}
     model_id = payload.get("id")
 
-    params: Dict[str, Any]
-    title: str
-
-    if model_id and model_id in PENDING_MODELS:
-        title = PENDING_MODELS[model_id]["title"]
-        params = PENDING_MODELS[model_id]["params"]
+    if model_id and model_id in store["pending_models"]:
+        title = store["pending_models"][model_id]["title"]
+        params = store["pending_models"][model_id]["params"]
     else:
         params = payload.get("params") or payload
         title = str(params.get("title") or "Custom Scenario").strip() or "Custom Scenario"
 
-    # Extract relevant parameters for sliders
     extracted_params: Dict[str, float] = {}
-    param_keys = [
+    for key in [
         "full_automation_requirements_training", "full_automation_requirements_runtime",
         "flop_gap_training", "flop_gap_runtime", "hardware_returns", "software_returns", "gamma_data"
-    ]
-    for key in param_keys:
+    ]:
         try:
             extracted_params[key] = float(params.get(key))
         except (TypeError, ValueError):
             pass
 
-    # Run the real model via CLI with Big AI defaults + overrides and parse combined overlay CSV
     try:
         scenario = try_run_core_cli(title, extracted_params)
     except Exception as e:
-        return jsonify({"error": f"Model execution failed: {str(e)}"}), 500
+        resp = make_response(jsonify({"error": f"Model execution failed: {str(e)}"}), 500)
+        return _with_cookie(resp, sid)
 
     if not scenario:
-        return jsonify({"error": "Failed to run model and generate scenario data"}), 500
+        resp = make_response(jsonify({"error": "Failed to run model and generate scenario data"}), 500)
+        return _with_cookie(resp, sid)
 
-    USER_SCENARIOS[title] = scenario
-    USER_SCENARIOS_META[title] = {"parameters": extracted_params}
+    store["user_scenarios"][title] = scenario
+    store["user_parameters"][title] = extracted_params
 
-    return jsonify({"status": "ok", "title": title, "scenario": scenario, "parameters": extracted_params})
-
+    resp = make_response(jsonify({
+        "status": "ok",
+        "title": title,
+        "scenario": scenario,
+        "parameters": extracted_params
+    }))
+    return _with_cookie(resp, sid)
 
 @app.get("/api/user_scenarios")
 def get_user_scenarios():
-    return jsonify({
-        "user_scenarios": USER_SCENARIOS, 
-        "user_parameters": {k: v.get("parameters", {}) for k, v in USER_SCENARIOS_META.items()}
-    })
+    sid = _get_or_create_sid()
+    store = _get_store(sid)
+    resp = make_response(jsonify({
+        "user_scenarios": store["user_scenarios"],
+        "user_parameters": store["user_parameters"]
+    }))
+    return _with_cookie(resp, sid)
 
-
-if __name__ == "__main__":
-    ensure_upload_dir()
-    host = os.environ.get("HOST", "0.0.0.0")
-    port = int(os.environ.get("PORT", "5000"))
-    app.run(host=host, port=port)
+@app.delete("/api/session")
+def end_session():
+    # Client can call this to end session explicitly. Server forgets data immediately.
+    sid = request.cookies.get(SESSION_COOKIE_NAME)
+    if sid:
+        SESSION_STORES.pop(sid, None)
+        SESSION_LAST_SEEN.pop(sid, None)
+    resp = make_response(jsonify({"status": "cleared"}))
+    # Expire cookie on client side
+    resp.delete_cookie(SESSION_COOKIE_NAME)
+    return resp

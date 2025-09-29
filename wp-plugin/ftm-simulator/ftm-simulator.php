@@ -10,6 +10,11 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+// Force the API base to the Cloud Run URL for this environment
+add_filter('ftm_simulator_api_base', function ($default) {
+    return 'https://ftm-382113146584.europe-west1.run.app';
+});
+
 function ftm_simulator_enqueue_assets() {
     // Plotly from CDN (lite) to reduce size; full is also fine
     wp_register_script(

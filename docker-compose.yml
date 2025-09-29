@@ -6,11 +6,15 @@ services:
       dockerfile: Dockerfile
     image: ftm-api
     container_name: ftm-api
-    network_mode: host
+    ports:
+      - "8080:8080"
     environment:
       - HOST=0.0.0.0
-      - PORT=5000
+      - PORT=8080
       - FTM_OVERLAY_CSV=/app/ftm/overlay_plots/combined_overlay_data.csv
       - FTM_UPLOAD_DIR=/app/ftm/uploads
-    command: ["python", "/app/ftm/api/server.py"]
-    restart: unless-stopped 
+      - SECRET_KEY=dev-secret-change
+      - SESSION_COOKIE_SECURE=false
+      - FRONTEND_ORIGIN=http://localhost:3000
+    command: ["gunicorn", "-b", ":8080", "-w", "2", "-k", "gthread", "--threads", "8", "--timeout", "180", "ftm.api.server:app"]
+    restart: unless-stopped

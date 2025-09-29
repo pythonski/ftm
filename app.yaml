@@ -6,6 +6,11 @@ env_variables:
   PORT: 8080
   FTM_OVERLAY_CSV: /app/ftm/overlay_plots/combined_overlay_data.csv
   FTM_UPLOAD_DIR: /app/ftm/uploads
+  SECRET_KEY: "your-production-secret-key-here"
+  SESSION_COOKIE_SECURE: "true"
+  SESSION_COOKIE_SAMESITE: "Lax"
+  SESSION_TTL_SECONDS: "7200"
+  FRONTEND_ORIGIN: "https://your-frontend-domain.com"
 
 automatic_scaling:
   min_instances: 0

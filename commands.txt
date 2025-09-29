@@ -4,4 +4,8 @@ sudo docker builder prune -af
 sudo docker system prune -af
 
 sudo docker build --network=host -t ftm-api .
+
 sudo docker run --rm --network host ftm-api
+docker run -p 8080:8080 -e PORT=8080 ftm-api (also works)
+
+gcloud run deploy ftm --source /home/fabio2/CFG/ftm --region europe-west1 --platform managed --allow-unauthenticated
