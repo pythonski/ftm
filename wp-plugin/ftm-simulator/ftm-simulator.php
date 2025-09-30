@@ -108,10 +108,6 @@ function ftm_simulator_shortcode($atts) {
         box-shadow: 0 4px 12px rgba(0,0,0,0.1);
     }
     #<?php echo esc_attr($wrapper_id); ?> .ftm-plot {
-        border: 1px solid #e0e0e0;
-        padding: 12px;
-        border-radius: 8px;
-        background: #fff;
         min-height: 460px;
     }
     #<?php echo esc_attr($wrapper_id); ?> .ftm-upload {
@@ -249,6 +245,21 @@ function ftm_simulator_shortcode($atts) {
         font: inherit;
         color: inherit;
         pointer-events: none;
+    }
+
+    /* Mobile responsive: stack plots vertically on smaller screens */
+    @media (max-width: 768px) {
+        #<?php echo esc_attr($wrapper_id); ?> .ftm-grid {
+            grid-template-columns: 1fr;
+            grid-template-rows: auto;
+        }
+        #<?php echo esc_attr($wrapper_id); ?> .ftm-toolbar-row {
+            flex-direction: column;
+            align-items: stretch;
+        }
+        #<?php echo esc_attr($wrapper_id); ?> .ftm-scenario-select {
+            justify-content: center;
+        }
     }
     </style>
 
