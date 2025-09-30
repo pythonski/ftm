@@ -24,6 +24,9 @@ H_100_default   = 52_560_000
 H_mode_default  = 10_0800
 # Tail sharpness for Beta, must be > 2
 kappa_default   = 6.0
+# R&D task distribution defaults (override as needed)
+H_mode_RD_default  = H_mode_default
+kappa_RD_default   = kappa_default
 # Automated share today
 A_today_default = 0.045
 # Present baseline compute (2025 FLOP)
@@ -189,6 +192,26 @@ def A_of_E_CS(E, E_p=E_p_default,
     Automated share as a function of effective compute E (2025 FLOP).
     You can pass T0_E and gamma_E directly, or let the function calibrate them
     from calendar inputs and r0, r1.
+    """
+    if T0_E is None or gamma_E is None:
+        T0_E, gamma_E = calibrate_compute_space(T0_months, gamma_time, r0, r1)
+    H = H_of_E_CS(E, E_p, H_today, T0_E, gamma_E)
+    return A_of_H(H, H_today, H_100, H_mode, kappa, A_today)
+
+# R&D variant: uses RD-specific H_mode/kappa tail parameters
+def A_of_E_CS_RD(E, E_p=E_p_default,
+                 H_today=H_today_default,
+                 H_100=H_100_default,
+                 H_mode=H_mode_RD_default,
+                 kappa=kappa_RD_default,
+                 A_today=A_today_default,
+                 T0_months=T0_months_default,
+                 gamma_time=gamma_time_default,
+                 r0=r0_default, r1=r1_default,
+                 T0_E=None, gamma_E=None):
+    """
+    R&D automated share as a function of effective compute E (2025 FLOP).
+    Mirrors A_of_E_CS but defaults to RD-specific tail parameters (H_mode, kappa).
     """
     if T0_E is None or gamma_E is None:
         T0_E, gamma_E = calibrate_compute_space(T0_months, gamma_time, r0, r1)

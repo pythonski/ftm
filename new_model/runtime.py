@@ -129,6 +129,31 @@ def E_required_for_percentile(p, **kwargs):
     H_p = H_quantile_from_percentile(p, **H_kwargs)
     return E_required_for_H(H_p, **E_kwargs)
 
+# R&D variants using RD-specific tail parameters
+
+def H_quantile_from_percentile_RD(p,
+                                  H_today=hz.H_today_default,
+                                  H_100=hz.H_100_default,
+                                  H_mode=hz.H_mode_RD_default,
+                                  kappa=hz.kappa_RD_default):
+    a, b, Z, y_today = hz.beta_params_from_mode(H_today, H_100, H_mode, kappa)
+    u = beta_ppf(p, a, b)
+    y = y_today + Z * u
+    return 2.0 ** y
+
+def E_required_for_percentile_RD(p, **kwargs):
+    H_kwargs = {k: v for k, v in kwargs.items()
+                if k in ["H_today", "H_100", "H_mode", "kappa"]}
+    # override with RD defaults if not provided
+    H_kwargs.setdefault("H_mode", hz.H_mode_RD_default)
+    H_kwargs.setdefault("kappa", hz.kappa_RD_default)
+    E_kwargs = {k: v for k, v in kwargs.items()
+                if k in ["E_p", "H_today", "T0_E", "gamma_E",
+                         "T0_months", "gamma_time", "r0", "r1",
+                         "unreachable_policy"]}
+    H_p = H_quantile_from_percentile_RD(p, **H_kwargs)
+    return E_required_for_H(H_p, **E_kwargs)
+
 # -----------------------------
 # Training threshold tau(p) and runtime iota(p)
 # -----------------------------
@@ -200,6 +225,82 @@ def iota_of_percentile(p,
         a_ff=a_ff, a_att=a_att, L=L, L0=L0, theta=theta, k=k, f_act=f_act
     )
 
+# Training requirement for a percentile (goods/services tails)
+def tau_of_percentile(p,
+                      tau_per_E=tau_per_E_default,
+                      H_today=hz.H_today_default,
+                      H_100=hz.H_100_default,
+                      H_mode=hz.H_mode_default,
+                      kappa=hz.kappa_default,
+                      E_p=hz.E_p_default,
+                      T0_E=None, gamma_E=None,
+                      T0_months=hz.T0_months_default,
+                      gamma_time=hz.gamma_time_default,
+                      r0=hz.r0_default, r1=hz.r1_default,
+                      unreachable_policy="clip_99pct"):
+    E_req = E_required_for_percentile(
+        p,
+        H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+        E_p=E_p, T0_E=T0_E, gamma_E=gamma_E,
+        T0_months=T0_months, gamma_time=gamma_time,
+        r0=r0, r1=r1, unreachable_policy=unreachable_policy
+    )
+    return tau_from_E_required(E_req, tau_per_E=tau_per_E)
+
+# R&D runtime pipeline using RD tails
+
+def iota_of_percentile_RD(p,
+                          tau_per_E=tau_per_E_default,
+                          H_today=hz.H_today_default,
+                          H_100=hz.H_100_default,
+                          H_mode=hz.H_mode_RD_default,
+                          kappa=hz.kappa_RD_default,
+                          E_p=hz.E_p_default,
+                          T0_E=None, gamma_E=None,
+                          T0_months=hz.T0_months_default,
+                          gamma_time=hz.gamma_time_default,
+                          r0=hz.r0_default, r1=hz.r1_default,
+                          unreachable_policy="clip_99pct",
+                          a_ff=a_ff_default, a_att=a_att_default,
+                          L=L_default, L0=L0_default,
+                          theta=theta_default, k=k_default, f_act=f_act_default,
+                          r_tps=r_tps_default, u_fanout=u_fanout_default, m_cot=m_cot_default):
+    E_req = E_required_for_percentile_RD(
+        p,
+        H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+        E_p=E_p, T0_E=T0_E, gamma_E=gamma_E,
+        T0_months=T0_months, gamma_time=gamma_time,
+        r0=r0, r1=r1, unreachable_policy=unreachable_policy
+    )
+    tau = tau_from_E_required(E_req, tau_per_E=tau_per_E)
+    return iota_runtime_fps(
+        tau,
+        r_tps=r_tps, u_fanout=u_fanout, m_cot=m_cot,
+        a_ff=a_ff, a_att=a_att, L=L, L0=L0, theta=theta, k=k, f_act=f_act
+    )
+
+# R&D training requirement for a percentile
+def tau_of_percentile_RD(p,
+                         tau_per_E=tau_per_E_default,
+                         H_today=hz.H_today_default,
+                         H_100=hz.H_100_default,
+                         H_mode=hz.H_mode_RD_default,
+                         kappa=hz.kappa_RD_default,
+                         E_p=hz.E_p_default,
+                         T0_E=None, gamma_E=None,
+                         T0_months=hz.T0_months_default,
+                         gamma_time=hz.gamma_time_default,
+                         r0=hz.r0_default, r1=hz.r1_default,
+                         unreachable_policy="clip_99pct"):
+    E_req = E_required_for_percentile_RD(
+        p,
+        H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+        E_p=E_p, T0_E=T0_E, gamma_E=gamma_E,
+        T0_months=T0_months, gamma_time=gamma_time,
+        r0=r0, r1=r1, unreachable_policy=unreachable_policy
+    )
+    return tau_from_E_required(E_req, tau_per_E=tau_per_E)
+
 # -----------------------------
 # Frontier runtime vs compute curve, mirroring A(E)
 # -----------------------------
@@ -247,6 +348,115 @@ def frontier_runtime_vs_E(E_grid,
             r_tps=r_tps, u_fanout=u_fanout, m_cot=m_cot
         )
         out.append(iota)
+    return np.asarray(out), T0_E, gamma_E
+
+# Frontier training vs compute curve (goods/services tails)
+def frontier_training_vs_E(E_grid,
+                           E_p=hz.E_p_default,
+                           H_today=hz.H_today_default,
+                           H_100=hz.H_100_default,
+                           H_mode=hz.H_mode_default,
+                           kappa=hz.kappa_default,
+                           T0_E=None, gamma_E=None,
+                           T0_months=hz.T0_months_default,
+                           gamma_time=hz.gamma_time_default,
+                           r0=hz.r0_default, r1=hz.r1_default,
+                           tau_per_E=tau_per_E_default):
+    if T0_E is None or gamma_E is None:
+        T0_E, gamma_E = hz.calibrate_compute_space(
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1
+        )
+    out = []
+    for E in E_grid:
+        p_star = hz.A_of_E_CS(
+            E, E_p=E_p,
+            H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1,
+            T0_E=T0_E, gamma_E=gamma_E
+        )
+        tau_req = tau_of_percentile(
+            p_star,
+            tau_per_E=tau_per_E,
+            H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+            E_p=E_p, T0_E=T0_E, gamma_E=gamma_E,
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1
+        )
+        out.append(tau_req)
+    return np.asarray(out), T0_E, gamma_E
+
+# RD frontier curve mirroring RD tails
+
+def frontier_runtime_vs_E_RD(E_grid,
+                             E_p=hz.E_p_default,
+                             H_today=hz.H_today_default,
+                             H_100=hz.H_100_default,
+                             H_mode=hz.H_mode_RD_default,
+                             kappa=hz.kappa_RD_default,
+                             T0_E=None, gamma_E=None,
+                             T0_months=hz.T0_months_default,
+                             gamma_time=hz.gamma_time_default,
+                             r0=hz.r0_default, r1=hz.r1_default,
+                             tau_per_E=tau_per_E_default,
+                             a_ff=a_ff_default, a_att=a_att_default,
+                             L=L_default, L0=L0_default,
+                             theta=theta_default, k=k_default, f_act=f_act_default,
+                             r_tps=r_tps_default, u_fanout=u_fanout_default, m_cot=m_cot_default):
+    if T0_E is None or gamma_E is None:
+        T0_E, gamma_E = hz.calibrate_compute_space(
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1
+        )
+    out = []
+    for E in E_grid:
+        p_star = hz.A_of_E_CS_RD(
+            E, E_p=E_p,
+            H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1,
+            T0_E=T0_E, gamma_E=gamma_E
+        )
+        iota = iota_of_percentile_RD(
+            p_star,
+            tau_per_E=tau_per_E,
+            H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+            E_p=E_p, T0_E=T0_E, gamma_E=gamma_E,
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1,
+            a_ff=a_ff, a_att=a_att, L=L, L0=L0, theta=theta, k=k, f_act=f_act,
+            r_tps=r_tps, u_fanout=u_fanout, m_cot=m_cot
+        )
+        out.append(iota)
+    return np.asarray(out), T0_E, gamma_E
+
+# RD frontier training curve using RD tails
+def frontier_training_vs_E_RD(E_grid,
+                              E_p=hz.E_p_default,
+                              H_today=hz.H_today_default,
+                              H_100=hz.H_100_default,
+                              H_mode=hz.H_mode_RD_default,
+                              kappa=hz.kappa_RD_default,
+                              T0_E=None, gamma_E=None,
+                              T0_months=hz.T0_months_default,
+                              gamma_time=hz.gamma_time_default,
+                              r0=hz.r0_default, r1=hz.r1_default,
+                              tau_per_E=tau_per_E_default):
+    if T0_E is None or gamma_E is None:
+        T0_E, gamma_E = hz.calibrate_compute_space(
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1
+        )
+    out = []
+    for E in E_grid:
+        p_star = hz.A_of_E_CS_RD(
+            E, E_p=E_p,
+            H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1,
+            T0_E=T0_E, gamma_E=gamma_E
+        )
+        tau_req = tau_of_percentile_RD(
+            p_star,
+            tau_per_E=tau_per_E,
+            H_today=H_today, H_100=H_100, H_mode=H_mode, kappa=kappa,
+            E_p=E_p, T0_E=T0_E, gamma_E=gamma_E,
+            T0_months=T0_months, gamma_time=gamma_time, r0=r0, r1=r1
+        )
+        out.append(tau_req)
     return np.asarray(out), T0_E, gamma_E
 
 # -----------------------------

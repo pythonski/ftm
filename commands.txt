@@ -9,3 +9,28 @@ sudo docker run --rm --network host ftm-api
 docker run -p 8080:8080 -e PORT=8080 ftm-api (also works)
 
 gcloud run deploy ftm --source /home/fabio2/CFG/ftm --region europe-west1 --platform managed --allow-unauthenticated
+
+
+# Count how many time sthe model was run (1d, 7d, specific range)
+gcloud run services logs read ftm --region europe-west1 --freshness=1d --format="value(timestamp,textPayload)" | grep -c "POST.*api/run_model"
+gcloud run services logs read ftm --region europe-west1 --freshness=7d --format="value(timestamp,textPayload)" | grep -c "POST.*api/run_model"
+# Example: September 29, 2025
+gcloud run services logs read ftm --region europe-west1 --filter="timestamp>=\"2025-09-29T00:00:00Z\" AND timestamp<=\"2025-09-29T23:59:59Z\"" --format="value(timestamp,textPayload)" | grep -c "POST.*api/run_model"
+
+# With time stamps:
+gcloud run services logs read ftm --region europe-west1 --limit 1000 --format="value(timestamp,textPayload)" | grep "POST.*api/run_model"
+
+# Add someone as Viewer (can see but not modify)
+gcloud projects add-iam-policy-binding aaipf-dashboard \
+    --member="user:colleague@yourorg.com" \
+    --role="roles/viewer"
+
+# Add someone as Editor (can modify resources)
+gcloud projects add-iam-policy-binding aaipf-dashboard \
+    --member="user:colleague@yourorg.com" \
+    --role="roles/editor"
+
+# Add someone as Owner (full control)
+gcloud projects add-iam-policy-binding aaipf-dashboard \
+    --member="user:colleague@yourorg.com" \
+    --role="roles/owner"
