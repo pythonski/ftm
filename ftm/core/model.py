@@ -7,6 +7,18 @@ import matplotlib.ticker as _mticker
 import os
 import sys
 import plotly.graph_objects as go  # type: ignore  # Added for interactive overlay plots
+# NEW: import compute-space schedule and runtime requirement modules
+try:
+  _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+  _NEW_MODEL_DIR = os.path.join(_PROJECT_ROOT, 'new_model')
+  if _NEW_MODEL_DIR not in sys.path:
+    sys.path.append(_NEW_MODEL_DIR)
+  import horizons as hz_sched
+  import runtime as rt_sched
+except Exception as _e:
+  hz_sched = None
+  rt_sched = None
+  print(f"[new_model] Warning: failed to import horizons/runtime: {_e}")
 from .energy import (
   EnergyPriceModel,
   energy_per_flop_joule,
@@ -22,6 +34,13 @@ from .optimization import (
   compute_shares,
 )
 from .replicator import replicator_step
+from .logit_allocation import (
+  initialize_logits_from_fractions,
+  apply_growth_rates_and_nudges,
+  compute_marginal_returns,
+  logits_to_fractions,
+  objective_function,
+)
 
 from . import utils
 from .utils import get_option, get_parameter_table, init_cli_arguments, handle_cli_arguments
@@ -188,7 +207,7 @@ class SimulateTakeOff():
       cooldown_enabled = True,
 
       # --- NEW ---
-      allocation_rule = 'replicator',  # 'replicator' or 'legacy'
+      allocation_rule = 'replicator',  # 'replicator', 'legacy', or 'logit_growth'
       # --- NEW: cooldown parameters ---
       cooldown_payoff_scale = 0.5,
       cooldown_goods_boost = 0.0,
@@ -199,6 +218,29 @@ class SimulateTakeOff():
       kappa_compute = 0.3,
       # Stability clamp for payoff deltas in replicator step
       pi_clip = 5.0,
+      
+      # --- NEW: logit_growth allocation parameters ---
+      # Objective function tradeoff
+      lambda_unemployment_objective = 1.0,  # Weight on unemployment term in objective
+      use_perturbation_returns = True,  # Use full perturbation method (slower but accurate)
+      # Base growth rates (yearly multipliers)
+      base_growth_frac_gwp_compute = 1.5,
+      base_growth_frac_compute_training = 4.5,
+      base_growth_frac_compute_software_rnd = 3.0,
+      base_growth_frac_compute_hardware_rnd = 1.2,
+      base_growth_frac_compute_experiments = 2.0,
+      base_growth_frac_labour_software_rnd = 2.5,
+      base_growth_frac_labour_hardware_rnd = 1.3,
+      base_growth_frac_capital_hardware_rnd = 1.3,
+      # Max yearly changes (as multipliers: +X% means 1+X)
+      max_change_frac_gwp_compute = {'pos': 1.30, 'neg': 0.70},
+      max_change_frac_compute_training = {'pos': 1.30, 'neg': 0.80},
+      max_change_frac_compute_software_rnd = {'pos': 3.00, 'neg': 0.70},
+      max_change_frac_compute_hardware_rnd = {'pos': 1.20, 'neg': 0.90},
+      max_change_frac_compute_experiments = {'pos': 1.40, 'neg': 0.75},
+      max_change_frac_labour_software_rnd = {'pos': 1.30, 'neg': 0.70},
+      max_change_frac_labour_hardware_rnd = {'pos': 1.25, 'neg': 0.75},
+      max_change_frac_capital_hardware_rnd = {'pos': 1.50, 'neg': 0.70},
       
       # --- NEW: data add-on parameters ---
       data_addon_enabled = True,
@@ -226,6 +268,8 @@ class SimulateTakeOff():
       # Data allocation parameters
       initial_frac_compute_data = 0.001,     # Initial fraction of compute for data
       frac_compute_data_ceiling = 0.1,       # Maximum fraction of compute for data
+      initial_frac_compute_experiments = 0.10,  # Initial fraction of compute for experiments
+      frac_compute_experiments_ceiling = 0.30,   # Max fraction of compute for experiments
       frac_compute_data_growth = 0,          # Growth rate for data fraction (legacy)
       frac_compute_data_growth_rampup = 0,   # Ramp-up growth rate for data fraction (legacy)
       frac_compute_data_growth_cooldown = -0.1,  # Cool-down growth rate for data fraction (legacy)
@@ -441,6 +485,88 @@ class SimulateTakeOff():
     self.automation_runtime_flop_gap_goods = self.flop_gap_runtime
     self.automation_runtime_flop_gap_rnd = self.flop_gap_runtime
 
+    # NEW: Use compute-space schedule from new_model (horizons/runtime) if available
+    if (hz_sched is not None) and (rt_sched is not None):
+      # Build percentile grids (exclude the initial compute-only slot; added later)
+      print("Using new module")
+      n_g = int(self.n_labour_tasks_goods)
+      n_r = int(self.n_labour_tasks_rnd)
+      p_grid_g = np.linspace(0.0, 1.0, n_g)
+      p_grid_r = np.linspace(0.0, 1.0, n_r)
+
+      # Goods tails: base (unscaled) requirements
+      tau_g_base = np.asarray([rt_sched.tau_of_percentile(float(p)) for p in p_grid_g], dtype=float)
+      iota_g_base_per_s = np.asarray([rt_sched.iota_of_percentile(float(p)) for p in p_grid_g], dtype=float)
+
+      # R&D tails: RD-specific defaults
+      tau_r_base = np.asarray([rt_sched.tau_of_percentile_RD(float(p)) for p in p_grid_r], dtype=float)
+      iota_r_base_per_s = np.asarray([rt_sched.iota_of_percentile_RD(float(p)) for p in p_grid_r], dtype=float)
+
+      # Scale to match caller-provided full-automation anchors (preserve top values)
+      eps = 1e-12
+      s_tau_g = (self.full_automation_training_flops_goods / max(tau_g_base[-1], eps)) if tau_g_base.size > 0 else 1.0
+      s_tau_r = (self.full_automation_training_flops_rnd  / max(tau_r_base[-1], eps)) if tau_r_base.size > 0 else 1.0
+
+      s_rt_g = (self.full_automation_runtime_flops_goods / max(iota_g_base_per_s[-1] * seconds_per_year, eps)) if iota_g_base_per_s.size > 0 else 1.0
+      s_rt_r = (self.full_automation_runtime_flops_rnd  / max(iota_r_base_per_s[-1] * seconds_per_year, eps)) if iota_r_base_per_s.size > 0 else 1.0
+
+      # Apply scaling and unit conversion
+      req_train_g = np.maximum(1.0, tau_g_base * s_tau_g)
+      req_train_r = np.maximum(1.0, tau_r_base * s_tau_r)
+
+      req_rt_g = np.maximum(1.0, iota_g_base_per_s * seconds_per_year * s_rt_g)
+      req_rt_r = np.maximum(1.0, iota_r_base_per_s * seconds_per_year * s_rt_r)
+
+      # Enforce monotonicity (non-decreasing)
+      req_train_g = np.maximum.accumulate(req_train_g)
+      req_train_r = np.maximum.accumulate(req_train_r)
+      req_rt_g    = np.maximum.accumulate(req_rt_g)
+      req_rt_r    = np.maximum.accumulate(req_rt_r)
+
+      # Optional steepness shaping to preserve legacy control knobs
+      if getattr(self, 'training_requirements_steepness', 0) != 0:
+        req_train_g = SimulateTakeOff.add_steepness(
+          self.full_automation_training_flops_goods,
+          self.automation_training_flop_gap_goods,
+          req_train_g,
+          self.training_requirements_steepness,
+        )
+        req_train_r = SimulateTakeOff.add_steepness(
+          self.full_automation_training_flops_rnd,
+          self.automation_training_flop_gap_rnd,
+          req_train_r,
+          self.training_requirements_steepness,
+        )
+
+      if getattr(self, 'runtime_requirements_steepness', 0) != 0:
+        req_rt_g = SimulateTakeOff.add_steepness(
+          self.full_automation_runtime_flops_goods,
+          self.automation_runtime_flop_gap_goods,
+          req_rt_g,
+          self.runtime_requirements_steepness,
+        )
+        req_rt_r = SimulateTakeOff.add_steepness(
+          self.full_automation_runtime_flops_rnd,
+          self.automation_runtime_flop_gap_rnd,
+          req_rt_r,
+          self.runtime_requirements_steepness,
+        )
+
+      # Insert the initial compute-only task baseline
+      self.automation_training_flops_goods = np.insert(req_train_g, 0, 1.0)
+      self.automation_runtime_flops_goods  = np.insert(req_rt_g,    0, 1.0)
+      self.automation_training_flops_rnd   = np.insert(req_train_r, 0, 1.0)
+      self.automation_runtime_flops_rnd    = np.insert(req_rt_r,    0, 1.0)
+
+      # Monotonicity validation (mirrors legacy checks)
+      if np.any(np.diff(self.automation_training_flops_goods) < 0.) \
+      or np.any(np.diff(self.automation_runtime_flops_goods) < 0.) \
+      or np.any(np.diff(self.automation_training_flops_rnd) < 0.) \
+      or np.any(np.diff(self.automation_runtime_flops_rnd) < 0.):
+        raise ValueError("Assumption not met: the automation costs must be monotonically increasing.")
+
+      return
+
     # Define distribution of requirements
     self.automation_training_flops_goods = \
       SimulateTakeOff.quantiles_from_gap(
@@ -584,6 +710,7 @@ class SimulateTakeOff():
 
     self.state_def.frac_labour_software_rnd = self.state_var()
     self.state_def.frac_compute_software_rnd = self.state_var()
+    self.state_def.frac_compute_experiments = self.state_var()
 
     # Training compute
     self.state_def.frac_compute_training = self.state_var()
@@ -602,6 +729,10 @@ class SimulateTakeOff():
     # ROI tracking for year-on-year cooldown
     self.state_def.roi_ai_yearly = self.state_var()
     self.state_def.roi_below_years = self.state_var(dtype=int)
+    
+    # Logits for logit_growth allocation rule (stored as dicts, not arrays)
+    # These will be initialized in allocate_fractional_inputs when allocation_rule == 'logit_growth'
+    self.logits = None
 
   def create_simulation_state_total_input(self):
     self.state_def.capital = self.state_var()
@@ -1058,6 +1189,7 @@ class SimulateTakeOff():
 
     self.frac_labour_software_rnd[0] = self.initial_frac_labour_software_rnd
     self.frac_compute_software_rnd[0] = self.initial_frac_compute_software_rnd
+    self.frac_compute_experiments[0] = getattr(self, 'initial_frac_compute_experiments', 0.10)
 
     # Training compute is initialized to match initial largest training run
     self.frac_compute_training[0] = self.initial_biggest_training_run / self.compute[0]
@@ -1076,7 +1208,7 @@ class SimulateTakeOff():
       1 - self.frac_labour_hardware_rnd[0] - self.frac_labour_software_rnd[0]
     self.frac_compute_goods[0] = \
       1 - self.frac_compute_hardware_rnd[0] - self.frac_compute_software_rnd[0] \
-        - self.frac_compute_training[0] - self.frac_compute_data[0]
+        - self.frac_compute_training[0] - self.frac_compute_data[0] - self.frac_compute_experiments[0]
 
     # Initialize cool-down state
     self.cooldown[0] = False
@@ -1084,6 +1216,12 @@ class SimulateTakeOff():
     # Initialize ROI tracking
     self.roi_ai_yearly[0] = np.inf
     self.roi_below_years[0] = 0
+    
+    # NOTE: The "Current share" column in the allocation table represents
+    # real-world 2024 values that the growth dynamics will drive toward over time,
+    # NOT the model's initial t=0 calibration. Initial shares are set above based
+    # on scenario parameters (initial_biggest_training_run, initial_frac_*, etc.)
+    # to match the model's 2022 starting conditions.
 
   #############################################################################
 
@@ -1482,7 +1620,8 @@ class SimulateTakeOff():
     # Compute software rnd production budgets
     self.labour_software_rnd[t_idx] = self.labour[t_idx] * self.frac_labour_software_rnd[t_idx]
     self.compute_software_rnd[t_idx] = self.compute[t_idx] * self.frac_compute_software_rnd[t_idx]
-    self.compute_software_rnd_experiments[t_idx] = self.hardware[t_idx] ** self.compute_software_rnd_experiments_efficiency
+    # Software experiments compute budget comes from compute experiments fraction
+    self.compute_software_rnd_experiments[t_idx] = self.compute[t_idx] * getattr(self, 'frac_compute_experiments', [0])[t_idx]
     
     # Initialize task weights to match the initial economy share ratio
     if t_idx == 0:
@@ -1701,18 +1840,20 @@ class SimulateTakeOff():
         )
 
   def allocate_fractional_inputs(self, t_idx):
-    """Allocate capital, labour and compute shares using replicator dynamics.
-
-    This early-return block completely replaces the historical *ramp-up / cool-down*
-    mechanism and the fixed exponential growth-rate heuristics.  The old code
-    that follows is now dead-code and will never run – we keep it only to
-    minimise the diff size for the moment.
+    """Allocate capital, labour and compute shares.
+    
+    Supports three allocation rules:
+    - 'replicator': replicator dynamics on shares (existing)
+    - 'logit_growth': growth rates with logit-based nudges (new)
+    - 'legacy': placeholder for old allocation logic
     """
 
     # ------------------------------------------------------------------
     # Decide which allocation rule to apply
     # ------------------------------------------------------------------
-    if self.allocation_rule != 'replicator':
+    if self.allocation_rule == 'logit_growth':
+      return self._allocate_logit_growth(t_idx)
+    elif self.allocation_rule != 'replicator':
       # Placeholder: legacy allocation logic not maintained in this branch
       # For now just copy previous fractions forward unchanged so the
       # simulation can proceed.
@@ -1768,11 +1909,12 @@ class SimulateTakeOff():
     pi_data = self._approx_pi_compute_data(t_idx) if getattr(self, 'data_addon_enabled', True) else 0.0
 
     pi_compute = np.array([
-      self.compute_share_goods[idx_prev],
-      self.compute_share_hardware_rnd[idx_prev],
-      pi_compute_sw,
-      pi_train,
-      pi_data,
+      self.compute_share_goods[idx_prev],            # goods
+      self.compute_share_hardware_rnd[idx_prev],     # HW R&D
+      self.compute_share_software_rnd[idx_prev],     # SW R&D (inference)
+      pi_train,                                      # training
+      self.experiment_share_software_rnd[idx_prev],  # experiments
+      pi_data,                                       # data
     ], dtype=float)
 
     # Unemployment objective penalty (legacy): subtract λ_U·u^2 from AI uses' payoffs
@@ -1809,6 +1951,7 @@ class SimulateTakeOff():
       self.frac_compute_hardware_rnd[idx_prev],
       self.frac_compute_software_rnd[idx_prev],
       self.frac_compute_training[idx_prev],
+      getattr(self, 'frac_compute_experiments', [0])[idx_prev],
       self.frac_compute_data[idx_prev] if getattr(self, 'data_addon_enabled', True) else 0.0,
     ], dtype=float)
 
@@ -1947,6 +2090,7 @@ class SimulateTakeOff():
         self.frac_compute_hardware_rnd_ceiling,
         self.frac_compute_software_rnd_ceiling,
         self.frac_compute_training_ceiling,
+        getattr(self, 'frac_compute_experiments_ceiling', np.inf),
         self.frac_compute_data_ceiling if getattr(self, 'data_addon_enabled', True) else 0.0,
       ], dtype=float)
 
@@ -1970,7 +2114,8 @@ class SimulateTakeOff():
     self.frac_compute_hardware_rnd[t_idx] = F_cmp_new[1]
     self.frac_compute_software_rnd[t_idx] = F_cmp_new[2]
     self.frac_compute_training[t_idx]     = F_cmp_new[3]
-    self.frac_compute_data[t_idx]         = (F_cmp_new[4] if getattr(self, 'data_addon_enabled', True) else 0.0)
+    self.frac_compute_experiments[t_idx]  = F_cmp_new[4]
+    self.frac_compute_data[t_idx]         = (F_cmp_new[5] if getattr(self, 'data_addon_enabled', True) else 0.0)
 
     # GWP-vs-compute split kept constant for now
     self.frac_gwp_compute[t_idx] = self.frac_gwp_compute[idx_prev]
@@ -1990,8 +2135,184 @@ class SimulateTakeOff():
          not self.frac_automatable_tasks_goods_no_tradeoff[idx_prev-1] >= 1:
         self.agi_year = t_year
 
+        return
+  
+  def _allocate_logit_growth(self, t_idx):
+    """Allocate resources using logit-based growth rates with return-driven nudges.
+    
+    This implements the new allocation mechanism where:
+    1. Shares evolve via base growth rates (exogenous trends)
+    2. Growth rates are nudged based on marginal returns
+    3. Returns are computed from an objective function (output growth - unemployment change)
+    4. Shares are derived from logits via softmax
+    5. Constraints apply: ceilings on shares and max yearly changes
+    """
+    
+    # This should only be called for t_idx > 0 (from reinvest_output_in_inputs)
+    if t_idx == 0:
+      return  # Should not happen, but safety check
+    
+    idx_prev = t_idx - 1
+    
+    # Initialize logits on first call from previous step's fractions
+    if self.logits is None:
+      initial_fracs = {
+        'capital': {
+          'goods': float(self.frac_capital_goods[idx_prev]),
+          'hardware_rnd': float(self.frac_capital_hardware_rnd[idx_prev]),
+        },
+        'labour': {
+          'goods': float(self.frac_labour_goods[idx_prev]),
+          'hardware_rnd': float(self.frac_labour_hardware_rnd[idx_prev]),
+          'software_rnd': float(self.frac_labour_software_rnd[idx_prev]),
+        },
+        'compute': {
+          'goods': float(self.frac_compute_goods[idx_prev]),
+          'hardware_rnd': float(self.frac_compute_hardware_rnd[idx_prev]),
+          'software_rnd': float(self.frac_compute_software_rnd[idx_prev]),
+          'training': float(self.frac_compute_training[idx_prev]),
+        }
+      }
+      
+      if getattr(self, 'data_addon_enabled', True):
+        initial_fracs['compute']['data'] = float(self.frac_compute_data[idx_prev])
+      
+      # Initialize logits from fractions
+      self.logits = initialize_logits_from_fractions(initial_fracs)
+      # Continue with update below
+    
+    # Build base growth rates dictionary
+    base_growth_rates = {
+      'capital': {
+        'goods': 1.0,  # Goods is residual
+        'hardware_rnd': getattr(self, 'base_growth_frac_capital_hardware_rnd', 1.3),
+      },
+      'labour': {
+        'goods': 1.0,  # Goods is residual
+        'hardware_rnd': getattr(self, 'base_growth_frac_labour_hardware_rnd', 1.3),
+        'software_rnd': getattr(self, 'base_growth_frac_labour_software_rnd', 2.5),
+      },
+      'compute': {
+        'goods': 1.0,  # Goods is residual
+        'hardware_rnd': getattr(self, 'base_growth_frac_compute_hardware_rnd', 1.2),
+        'software_rnd': getattr(self, 'base_growth_frac_compute_software_rnd', 3.0),
+        'training': getattr(self, 'base_growth_frac_compute_training', 4.5),
+        'experiments': getattr(self, 'base_growth_frac_compute_experiments', 2.0),
+      }
+    }
+    
+    if getattr(self, 'data_addon_enabled', True):
+      base_growth_rates['compute']['data'] = 2.0  # Default for data
+    
+    # Compute marginal returns via perturbation (or proxy)
+    use_perturbation = getattr(self, 'use_perturbation_returns', True)
+    marginal_returns = compute_marginal_returns(self, t_idx, use_perturbation=use_perturbation)
+    
+    # Build kappa dictionary
+    kappa_dict = {
+      'capital': getattr(self, 'kappa_hardware', 0.1),
+      'labour': getattr(self, 'kappa_labour', 0.1),
+      'compute': getattr(self, 'kappa_compute', 0.3),
+    }
+    
+    # Build max yearly changes dictionary
+    max_yearly_changes = {
+      'capital': {
+        'hardware_rnd': getattr(self, 'max_change_frac_capital_hardware_rnd', {'pos': 1.50, 'neg': 0.70}),
+      },
+      'labour': {
+        'hardware_rnd': getattr(self, 'max_change_frac_labour_hardware_rnd', {'pos': 1.25, 'neg': 0.75}),
+        'software_rnd': getattr(self, 'max_change_frac_labour_software_rnd', {'pos': 1.30, 'neg': 0.70}),
+      },
+      'compute': {
+        'hardware_rnd': getattr(self, 'max_change_frac_compute_hardware_rnd', {'pos': 1.20, 'neg': 0.90}),
+        'software_rnd': getattr(self, 'max_change_frac_compute_software_rnd', {'pos': 3.00, 'neg': 0.70}),
+        'training': getattr(self, 'max_change_frac_compute_training', {'pos': 1.30, 'neg': 0.80}),
+        'experiments': getattr(self, 'max_change_frac_compute_experiments', {'pos': 1.40, 'neg': 0.75}),
+      }
+    }
+    
+    # Build ceilings dictionary
+    ceilings = {
+      'capital': {
+        'hardware_rnd': self.frac_capital_hardware_rnd_ceiling,
+      },
+      'labour': {
+        'hardware_rnd': self.frac_labour_hardware_rnd_ceiling,
+        'software_rnd': self.frac_labour_software_rnd_ceiling,
+      },
+      'compute': {
+        'hardware_rnd': self.frac_compute_hardware_rnd_ceiling,
+        'software_rnd': self.frac_compute_software_rnd_ceiling,
+        'training': self.frac_compute_training_ceiling,
+        'experiments': getattr(self, 'frac_compute_experiments_ceiling', 0.30),
+      }
+    }
+    
+    if getattr(self, 'data_addon_enabled', True):
+      ceilings['compute']['data'] = self.frac_compute_data_ceiling
+    
+    # Apply growth rates and nudges
+    new_logits = apply_growth_rates_and_nudges(
+      self, t_idx,
+      self.logits, base_growth_rates,
+      marginal_returns, kappa_dict,
+      max_yearly_changes, ceilings
+    )
+    
+    # Convert logits to fractions
+    new_fractions = logits_to_fractions(new_logits)
+    
+    # Store new values
+    self.logits = new_logits
+    
+    # Capital (ensure valid and normalized)
+    cap_goods = max(1e-15, float(new_fractions['capital']['goods']))
+    cap_hw = max(1e-15, float(new_fractions['capital']['hardware_rnd']))
+    cap_total = cap_goods + cap_hw
+    self.frac_capital_goods[t_idx] = cap_goods / cap_total
+    self.frac_capital_hardware_rnd[t_idx] = cap_hw / cap_total
+    
+    # Labour (ensure valid and normalized)
+    lab_goods = max(1e-15, float(new_fractions['labour']['goods']))
+    lab_hw = max(1e-15, float(new_fractions['labour']['hardware_rnd']))
+    lab_sw = max(1e-15, float(new_fractions['labour']['software_rnd']))
+    lab_total = lab_goods + lab_hw + lab_sw
+    self.frac_labour_goods[t_idx] = lab_goods / lab_total
+    self.frac_labour_hardware_rnd[t_idx] = lab_hw / lab_total
+    self.frac_labour_software_rnd[t_idx] = lab_sw / lab_total
+    
+    # Compute (ensure valid and normalized)
+    comp_goods = max(1e-15, float(new_fractions['compute']['goods']))
+    comp_hw = max(1e-15, float(new_fractions['compute']['hardware_rnd']))
+    comp_sw = max(1e-15, float(new_fractions['compute']['software_rnd']))
+    comp_train = max(1e-15, float(new_fractions['compute']['training']))
+    comp_exper = max(1e-15, float(new_fractions['compute'].get('experiments', 0.0)))
+    
+    if getattr(self, 'data_addon_enabled', True):
+      comp_data = max(1e-15, float(new_fractions['compute']['data']))
+    else:
+      comp_data = 0.0
+    
+    comp_total = comp_goods + comp_hw + comp_sw + comp_train + comp_exper + comp_data
+    self.frac_compute_goods[t_idx] = comp_goods / comp_total
+    self.frac_compute_hardware_rnd[t_idx] = comp_hw / comp_total
+    self.frac_compute_software_rnd[t_idx] = comp_sw / comp_total
+    self.frac_compute_training[t_idx] = comp_train / comp_total
+    self.frac_compute_experiments[t_idx] = comp_exper / comp_total
+    self.frac_compute_data[t_idx] = comp_data / comp_total
+    
+    # GWP-vs-compute split (keep constant for now, or apply its own growth rate)
+    self.frac_gwp_compute[t_idx] = self.frac_gwp_compute[idx_prev]
+    
+    # House-keeping
+    self.rampup[t_idx] = False
+    self.cooldown[t_idx] = False
+    self.roi_ai_yearly[t_idx] = 0.0
+    self.roi_below_years[t_idx] = 0
+    
     return
- 
+
   def calculate_total_inputs(self, t_idx):
 
     # Compute

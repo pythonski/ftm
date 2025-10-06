@@ -1,5 +1,6 @@
 {
     "title": "Take-off",
+    "allocation_rule": "logit_growth",
     "full_automation_requirements_training": 1e36,
     "flop_gap_training": 1e8,
     "goods_vs_rnd_requirements_training": 3,
@@ -64,16 +65,6 @@
     "color": "#fedf9e",
     "unemployment_enabled": true,
     "unemployment_type": "legacy",
-    "unemployment_params": {
-    "logistic_k": 15,
-    "logistic_p": 0.08,
-    "immediate_reemployment_frac": 0.15,
-    "zeta_V": 0.002,
-    "delta_V": 0.7,
-    "m": 0.3,
-    "alpha": 0.4,
-    "second_pass_enabled": false
-  },
     "unemployment_params_legacy": {
         "redeployment_rate": 0.02,
         "job_finding_base_rate": 0.03,
@@ -99,5 +90,21 @@
     "data_addon_enabled": true,
     "extended_data_model": false,
     "phi_xi": 0.1,
-    "pi_clip": 10.0
+    "pi_clip": 10.0,
+    "lambda_unemployment_objective": 1000.0,
+    "use_perturbation_returns": true,
+    "base_growth_frac_gwp_compute": 1.5,
+    "base_growth_frac_compute_training": 4.5,
+    "base_growth_frac_compute_software_rnd": 3.0,
+    "base_growth_frac_compute_hardware_rnd": 1.2,
+    "base_growth_frac_labour_software_rnd": 2.5,
+    "base_growth_frac_labour_hardware_rnd": 1.3,
+    "base_growth_frac_capital_hardware_rnd": 1.3,
+    "max_change_frac_gwp_compute": {"pos": 1.30, "neg": 0.70},
+    "max_change_frac_compute_training": {"pos": 1.30, "neg": 0.80},
+    "max_change_frac_compute_software_rnd": {"pos": 3.00, "neg": 0.70},
+    "max_change_frac_compute_hardware_rnd": {"pos": 1.20, "neg": 0.90},
+    "max_change_frac_labour_software_rnd": {"pos": 1.30, "neg": 0.70},
+    "max_change_frac_labour_hardware_rnd": {"pos": 1.25, "neg": 0.75},
+    "max_change_frac_capital_hardware_rnd": {"pos": 1.50, "neg": 0.70}
   }

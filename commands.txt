@@ -1,3 +1,6 @@
+WARNING: these commands will delete pretty much everything docker related locally. I'm using
+them only because this is the only docker I have.
+
 sudo docker ps -aq | xargs -r sudo docker rm -f
 sudo docker images -q | xargs -r sudo docker rmi -f
 sudo docker builder prune -af
@@ -34,3 +37,6 @@ gcloud projects add-iam-policy-binding aaipf-dashboard \
 gcloud projects add-iam-policy-binding aaipf-dashboard \
     --member="user:colleague@yourorg.com" \
     --role="roles/owner"
+
+Info:
+- Google Cloud Run is free for 2 million requests, 1 GB of egress traffic, 360_000 vCPU seconds

@@ -21,7 +21,7 @@ H_today_default = 70.5
 # Maximal horizon cap H_100, default 100 years in minutes
 H_100_default   = 52_560_000
 # Mode of the task-horizon distribution, default 7 days in minutes
-H_mode_default  = 10_0800
+H_mode_default  = 10080
 # Tail sharpness for Beta, must be > 2
 kappa_default   = 6.0
 # R&D task distribution defaults (override as needed)

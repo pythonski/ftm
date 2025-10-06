@@ -1,5 +1,6 @@
 {
     "title": "Race",
+    "allocation_rule": "logit_growth",
     "full_automation_requirements_training": 2e36,
     "flop_gap_training": 1e8,
     "goods_vs_rnd_requirements_training": 3,
@@ -11,6 +12,7 @@
     "rnd_parallelization_penalty": 0.5,
     "frac_gwp_compute_growth": 0.19,
     "frac_compute_training_ceiling": 0.1,
+    "frac_compute_experiments_ceiling": 0.3,
     "initial_biggest_training_run": 6e25,
     "flop_gap_runtime": 10,
     "goods_vs_rnd_requirements_runtime": 100,
@@ -28,12 +30,13 @@
     "frac_compute_hardware_rnd_ceiling": 0.2,
     "frac_labour_software_rnd_ceiling": 0.03,
     "frac_compute_software_rnd_ceiling": 0.2,
-    "frac_gwp_compute_ceiling": 0.1,
+    "frac_gwp_compute_ceiling": 0.02,
     "initial_frac_capital_hardware_rnd": 0.002,
     "initial_frac_labour_hardware_rnd": 0.002,
     "initial_frac_compute_hardware_rnd": 0.002,
     "initial_frac_labour_software_rnd": 0.0002,
     "initial_frac_compute_software_rnd": 0.0002,
+    "initial_frac_compute_experiments": 0.10,
     "ratio_initial_to_cumulative_input_hardware_rnd": 0.047,
     "ratio_initial_to_cumulative_input_software_rnd": 0.2,
     "initial_hardware_production": 2.5e29,
@@ -100,5 +103,26 @@
       "data_addon_enabled": true,
       "extended_data_model": false,
       "phi_xi": 0.1,
-      "pi_clip": 10.0
+      "pi_clip": 10.0,
+      
+      "lambda_unemployment_objective": 1.0,
+      "use_perturbation_returns": true,
+      
+      "base_growth_frac_gwp_compute": 1.5,
+      "base_growth_frac_compute_training": 4.5,
+      "base_growth_frac_compute_software_rnd": 3.0,
+      "base_growth_frac_compute_hardware_rnd": 1.2,
+      "base_growth_frac_compute_experiments": 2.0,
+      "base_growth_frac_labour_software_rnd": 2.5,
+      "base_growth_frac_labour_hardware_rnd": 1.3,
+      "base_growth_frac_capital_hardware_rnd": 1.3,
+      
+      "max_change_frac_gwp_compute": {"pos": 1.30, "neg": 0.70},
+      "max_change_frac_compute_training": {"pos": 1.30, "neg": 0.80},
+      "max_change_frac_compute_software_rnd": {"pos": 3.00, "neg": 0.70},
+      "max_change_frac_compute_hardware_rnd": {"pos": 1.20, "neg": 0.90},
+      "max_change_frac_compute_experiments": {"pos": 1.40, "neg": 0.75},
+      "max_change_frac_labour_software_rnd": {"pos": 1.30, "neg": 0.70},
+      "max_change_frac_labour_hardware_rnd": {"pos": 1.25, "neg": 0.75},
+      "max_change_frac_capital_hardware_rnd": {"pos": 1.50, "neg": 0.70}
   }

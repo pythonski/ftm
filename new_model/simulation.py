@@ -1,841 +1,568 @@
+import json
 import math
-import dataclasses
-from dataclasses import dataclass, field
-from typing import Dict, List, Tuple, Optional
-from collections import deque
-
 import numpy as np
+from scipy.optimize import minimize, LinearConstraint
+from scipy.integrate import solve_ivp
+import matplotlib.pyplot as plt
+from collections import deque
 
 import horizons as hz
 import runtime as rt
 
-
-# ---------------------------------------------
-# Global configuration and defaults (edit here)
-# ---------------------------------------------
-
-# Time and discretization
-DT_DEFAULT: float = 1.0 / 12.0  # years per step (monthly)
-T_STEPS_DEFAULT: int = 600      # 50 years at monthly steps
-TASKS_DEFAULT: int = 201        # number of percentile tasks on [0,1]
-
-# Demography, technology, and preferences
-G_L_DEFAULT: float = 0.010      # labor/population growth (per year)
-G_TFP_DEFAULT: float = 0.010    # exogenous TFP drift (per year)
-BETA_DISCOUNT_DEFAULT: float = 0.03  # pure rate of time preference (per year)
-CRRA_ETA_DEFAULT: float = 1.50       # CRRA coefficient in per-capita consumption
-LAMBDA_U_DEFAULT: float = 2.0        # penalty weight on unemployment rate squared
-CONSUMPTION_WORKERS_ONLY_DEFAULT: bool = False
-
-# Capital and hardware compute accumulation
-DELTA_K_DEFAULT: float = 0.05   # physical capital depreciation (per year)
-DELTA_Q_DEFAULT: float = 0.10   # physical compute depreciation (per year)
-HARDWARE_DELAY_DEFAULT: float = 1.0  # deployment delay (years) for hardware efficiency in Q law
-
-# Efficiency growth parameters and ceilings
-R_H_DEFAULT: float = 1.0        # hardware efficiency responsiveness to knowledge growth
-R_S_DEFAULT: float = 1.0        # software efficiency responsiveness to knowledge growth
-U_H_CAP_DEFAULT: float = 1.0e3  # hard ceiling on hardware efficiency multiplier H(t)
-U_S_CAP_DEFAULT: float = 1.0e3  # hard ceiling on software efficiency multiplier S(t)
-H0_DEFAULT: float = 1.0         # initial hardware efficiency multiplier
-S0_DEFAULT: float = 1.0         # initial software efficiency (eFLOP/FLOP) at 2025 baseline
-
-# Knowledge stocks (drivers of efficiency growth)
-Q_H0_DEFAULT: float = 1.0       # initial hardware knowledge stock
-Q_S0_DEFAULT: float = 1.0       # initial software knowledge stock
-
-# Initial macro stocks
-K0_DEFAULT: float = 1.0         # initial physical capital (numeraire units)
-TFP0_DEFAULT: float = 1.0       # initial TFP level (multiplier)
-L0_DEFAULT: float = 1.0         # initial labor force
-U0_DEFAULT: float = 0.0         # initial unemployed workers
-C_T0_DEFAULT: float = 0.0       # initial training stock (accumulated)
-
-# Effective compute anchor: choose Q0 so that S0 * Q0 = E_p_default
-Q0_DEFAULT: float = hz.E_p_default / S0_DEFAULT
-
-# Compute-space schedule and automation frontier params (pass-through to horizons)
-T0_MONTHS_DEFAULT: float = hz.T0_months_default
-GAMMA_TIME_DEFAULT: float = hz.gamma_time_default
-R0_OOM_DEFAULT: float = hz.r0_default
-R1_SLOPE_DEFAULT: float = hz.r1_default
-H_TODAY_DEFAULT: float = hz.H_today_default
-H_100_DEFAULT: float = hz.H_100_default
-H_MODE_DEFAULT: float = hz.H_mode_default
-KAPPA_DEFAULT: float = hz.kappa_default
-
-# Runtime and training pipeline defaults (pass-through to runtime)
-TAU_PER_E_DEFAULT: float = rt.tau_per_E_default
-A_FF_DEFAULT: float = rt.a_ff_default
-A_ATT_DEFAULT: float = rt.a_att_default
-L_CONTEXT0_DEFAULT: int = rt.L0_default
-L_CONTEXT_DEFAULT: int = rt.L_default
-THETA_DEFAULT: float = rt.theta_default
-K_RUNTIME_DEFAULT: float = rt.k_default
-F_ACT_DEFAULT: float = rt.f_act_default
-R_TPS_DEFAULT: float = rt.r_tps_default
-U_FANOUT_DEFAULT: float = rt.u_fanout_default
-M_COT_DEFAULT: float = rt.m_cot_default
-
-# Goods production aggregator (cognitive tasks with capital leg)
-ALPHA_G_DEFAULT: float = 0.5
-RHO_G_DEFAULT: float = 0.0      # 0 -> Cobb-Douglas
-PSI_G_DEFAULT: float = 0.7
-
-# RD aggregators and experiments compute concavity (software)
-ALPHA_S_DEFAULT: float = 0.5    # weight on experiments compute leg
-RHO_S_DEFAULT: float = 0.0      # 0 -> Cobb-Douglas over legs
-PSI_R_DEFAULT: float = 0.7      # CES param on cognitive inputs across tasks
-XI_EXP_DEFAULT: float = 1.0     # concavity on experiments compute leg (E_S = C_expS^xi)
-
-# Hardware R&D aggregator (cognitive with capital)
-ALPHA_H_DEFAULT: float = 0.5
-RHO_H_DEFAULT: float = 0.0
-PSI_H_DEFAULT: float = 0.7
-
-# Knowledge growth mapping from RD outputs
-PHI_QS_DEFAULT: float = 1.0e-3
-CHI_QS_DEFAULT: float = 1.0
-PHI_QH_DEFAULT: float = 1.0e-3
-CHI_QH_DEFAULT: float = 1.0
-
-# Unemployment dynamics
-DISP_K1_DEFAULT: float = 25.0   # slope of S-curve for displacement fraction
-DISP_K2_DEFAULT: float = 0.01   # midpoint in terms of Δ automation
-H0_FIND_DEFAULT: float = 0.50   # baseline job-finding hazard per year
-SCAR_LAMBDA_DEFAULT: float = 0.50  # scarring rate per year
-ENTRANTS_TO_U_DEFAULT: bool = True # add population growth entrants to U directly
-REDEPLOY_FRACTION_DEFAULT: float = 0.0  # share of displaced redeployed immediately
-PERMANENT_AUTO_DEFAULT: bool = True
-AUTO_REMOVE_THRESHOLD_DEFAULT: float = 1.0  # frontier proxy threshold for permanent removal
-
-# Share families and buckets
-GOODS_BUCKETS: Tuple[str, ...] = ("C", "Q", "K")
-COMPUTE_BUCKETS_BASE: Tuple[str, ...] = ("G", "T", "S", "expS")
-LABOR_BUCKETS: Tuple[str, ...] = ("G", "H", "S")
-CAPITAL_BUCKETS: Tuple[str, ...] = ("G", "H")
-INCLUDE_HW_INFERENCE_DEFAULT: bool = False  # add compute bucket "H" if True
-
-# Initial logits (controls initial shares via softmax)
-B0_Y_DEFAULT: Dict[str, float] = {"C": 0.0, "Q": 0.0, "K": 0.0}
-B0_C_DEFAULT: Dict[str, float] = {"G": 0.0, "T": 0.0, "S": 0.0, "expS": 0.0}
-B0_L_DEFAULT: Dict[str, float] = {"G": 0.0, "H": 0.0, "S": 0.0}
-B0_K_DEFAULT: Dict[str, float] = {"G": 0.0, "H": 0.0}
-
-# Trend drifts for logits (g0) in each family (per year)
-G0_Y_DEFAULT: Dict[str, float] = {"C": 0.0, "Q": 0.0, "K": 0.0}
-G0_C_DEFAULT: Dict[str, float] = {"G": 0.0, "T": 0.0, "S": 0.0, "expS": 0.0}
-G0_L_DEFAULT: Dict[str, float] = {"G": 0.0, "H": 0.0, "S": 0.0}
-G0_K_DEFAULT: Dict[str, float] = {"G": 0.0, "H": 0.0}
-
-# Optional bounds on nudges for numerical stability
-U_MAX_ABS_DEFAULT: Optional[float] = None  # set to a small number (e.g. 0.1) to limit per-year nudges
-
-
-# ---------------------------------------------
-# Data classes
-# ---------------------------------------------
-
-@dataclass
-class ShareLogits:
-    b_Y: Dict[str, float] = field(default_factory=lambda: dict(B0_Y_DEFAULT))
-    b_C: Dict[str, float] = field(default_factory=lambda: dict(B0_C_DEFAULT))
-    b_L: Dict[str, float] = field(default_factory=lambda: dict(B0_L_DEFAULT))
-    b_K: Dict[str, float] = field(default_factory=lambda: dict(B0_K_DEFAULT))
-
-
-@dataclass
-class ShareDrifts:
-    g0_Y: Dict[str, float] = field(default_factory=lambda: dict(G0_Y_DEFAULT))
-    g0_C: Dict[str, float] = field(default_factory=lambda: dict(G0_C_DEFAULT))
-    g0_L: Dict[str, float] = field(default_factory=lambda: dict(G0_L_DEFAULT))
-    g0_K: Dict[str, float] = field(default_factory=lambda: dict(G0_K_DEFAULT))
-
-
-@dataclass
-class Nudges:
-    u_Y: Dict[str, float]
-    u_C: Dict[str, float]
-    u_L: Dict[str, float]
-    u_K: Dict[str, float]
-
-
-class DelayBuffer:
-    def __init__(self, delay_years: float, dt_years: float, fill_value: float):
-        size = max(1, int(round(delay_years / dt_years)))
-        self._buf = deque([fill_value] * size, maxlen=size)
-
-    def push(self, value: float) -> None:
-        self._buf.append(value)
-
-    def read(self) -> float:
-        return self._buf[0]
-
-
-@dataclass
-class SimParams:
-    dt: float = DT_DEFAULT
-    T_steps: int = T_STEPS_DEFAULT
-    num_tasks: int = TASKS_DEFAULT
-
-    # Growth and preferences
-    g_L: float = G_L_DEFAULT
-    g_TFP: float = G_TFP_DEFAULT
-    beta_discount: float = BETA_DISCOUNT_DEFAULT
-    crra_eta: float = CRRA_ETA_DEFAULT
-    lambda_U: float = LAMBDA_U_DEFAULT
-    consumption_workers_only: bool = CONSUMPTION_WORKERS_ONLY_DEFAULT
-
-    # Depreciation and delay
-    delta_K: float = DELTA_K_DEFAULT
-    delta_Q: float = DELTA_Q_DEFAULT
-    d_H: float = HARDWARE_DELAY_DEFAULT
-
-    # Efficiency caps and responsiveness
-    r_H: float = R_H_DEFAULT
-    r_S: float = R_S_DEFAULT
-    U_H_cap: float = U_H_CAP_DEFAULT
-    U_S_cap: float = U_S_CAP_DEFAULT
-
-    # Initial stocks and conditions
-    K0: float = K0_DEFAULT
-    Q0: float = Q0_DEFAULT
-    S0: float = S0_DEFAULT
-    H0: float = H0_DEFAULT
-    Q_H0: float = Q_H0_DEFAULT
-    Q_S0: float = Q_S0_DEFAULT
-    L0: float = L0_DEFAULT
-    U0: float = U0_DEFAULT
-    C_T0: float = C_T0_DEFAULT
-    TFP0: float = TFP0_DEFAULT
-
-    # Horizons schedule pass-through
-    T0_months: float = T0_MONTHS_DEFAULT
-    gamma_time: float = GAMMA_TIME_DEFAULT
-    r0: float = R0_OOM_DEFAULT
-    r1: float = R1_SLOPE_DEFAULT
-    H_today: float = H_TODAY_DEFAULT
-    H_100: float = H_100_DEFAULT
-    H_mode: float = H_MODE_DEFAULT
-    kappa: float = KAPPA_DEFAULT
-
-    # Runtime pipeline pass-through
-    tau_per_E: float = TAU_PER_E_DEFAULT
-    a_ff: float = A_FF_DEFAULT
-    a_att: float = A_ATT_DEFAULT
-    L0_ctx: int = L_CONTEXT0_DEFAULT
-    L_ctx: int = L_CONTEXT_DEFAULT
-    theta: float = THETA_DEFAULT
-    k_runtime: float = K_RUNTIME_DEFAULT
-    f_act: float = F_ACT_DEFAULT
-    r_tps: float = R_TPS_DEFAULT
-    u_fanout: float = U_FANOUT_DEFAULT
-    m_cot: float = M_COT_DEFAULT
-
-    # Goods and RD aggregators
-    alpha_G: float = ALPHA_G_DEFAULT
-    rho_G: float = RHO_G_DEFAULT
-    psi_G: float = PSI_G_DEFAULT
-
-    alpha_S: float = ALPHA_S_DEFAULT
-    rho_S: float = RHO_S_DEFAULT
-    psi_R: float = PSI_R_DEFAULT
-    xi_exp: float = XI_EXP_DEFAULT
-
-    alpha_H: float = ALPHA_H_DEFAULT
-    rho_H: float = RHO_H_DEFAULT
-    psi_H: float = PSI_H_DEFAULT
-
-    # Knowledge growth mapping
-    phi_QS: float = PHI_QS_DEFAULT
-    chi_QS: float = CHI_QS_DEFAULT
-    phi_QH: float = PHI_QH_DEFAULT
-    chi_QH: float = CHI_QH_DEFAULT
-
-    # Unemployment
-    disp_k1: float = DISP_K1_DEFAULT
-    disp_k2: float = DISP_K2_DEFAULT
-    h0_find: float = H0_FIND_DEFAULT
-    scar_lambda: float = SCAR_LAMBDA_DEFAULT
-    entrants_to_U: bool = ENTRANTS_TO_U_DEFAULT
-    redeploy_frac: float = REDEPLOY_FRACTION_DEFAULT
-    permanent_auto: bool = PERMANENT_AUTO_DEFAULT
-    auto_remove_threshold: float = AUTO_REMOVE_THRESHOLD_DEFAULT
-
-    # Share families
-    include_hw_inference: bool = INCLUDE_HW_INFERENCE_DEFAULT
-
-    # Logit drifts and initial logits
-    drifts: ShareDrifts = field(default_factory=ShareDrifts)
-    logits0: ShareLogits = field(default_factory=ShareLogits)
-
-    # Nudge bounds
-    u_max_abs: Optional[float] = U_MAX_ABS_DEFAULT
-
-
-@dataclass
-class SimState:
-    t_index: int
-    time_years: float
-
-    # Macro and compute
-    K: float
-    Q: float
-    S: float
-    H: float
-    C_T: float
-    L: float
-    TFP: float
-
-    # Knowledge stocks
-    Q_H: float
-    Q_S: float
-
-    # Labor market
-    U: float
-    mean_unemp_duration: float  # in years, for simple scarring hazard
-
-    # Shares (logits)
-    logits: ShareLogits
-
-    # Auxiliaries
-    A_frontier: float
-    frac_auto_prev: float
-
-    # Hardware deployment delay buffer
-    H_delay: DelayBuffer
-
-    # Last-period labor allocations per sector (for freed labor)
-    last_L_alloc: Dict[str, np.ndarray]
-
-    # Permanent automation labor rehire mask for goods tasks
-    rehire_mask: np.ndarray
-
-    # Output normalization baseline (raw Y at t=0)
-    Y0_raw: Optional[float]
-
-
-# ---------------------------------------------
-# Helpers
-# ---------------------------------------------
-
-def softmax_from_logits(logits: Dict[str, float], buckets: Tuple[str, ...]) -> Dict[str, float]:
-    xs = np.array([logits.get(z, 0.0) for z in buckets], dtype=float)
-    m = float(np.max(xs))
-    exps = np.exp(xs - m)
-    s = float(np.sum(exps))
-    if s <= 0.0:
-        probs = np.full_like(exps, 1.0 / len(buckets))
-    else:
-        probs = exps / s
-    return {z: float(p) for z, p in zip(buckets, probs)}
-
-
-def compute_buckets(include_hw_inference: bool) -> Tuple[str, ...]:
-    if include_hw_inference:
-        return tuple(list(COMPUTE_BUCKETS_BASE) + ["H"])
-    return COMPUTE_BUCKETS_BASE
-
-
-def update_logits(logits: Dict[str, float], g0: Dict[str, float], u: Dict[str, float], dt: float, u_max_abs: Optional[float]) -> Dict[str, float]:
-    out: Dict[str, float] = {}
-    for k in set(list(logits.keys()) + list(g0.keys()) + list(u.keys())):
-        nud = u.get(k, 0.0)
-        if u_max_abs is not None:
-            if nud > u_max_abs:
-                nud = u_max_abs
-            elif nud < -u_max_abs:
-                nud = -u_max_abs
-        out[k] = logits.get(k, 0.0) + (g0.get(k, 0.0) + nud) * dt
-    return out
-
-
-def penalty_to_ceiling(x: float, U_cap: float, x0: float) -> float:
-    x = max(1e-15, min(x, U_cap - 1e-15))
-    if U_cap <= x:  # should not happen due to min above
-        return 0.0
-    denom = math.log(U_cap / x0)
-    if denom <= 0.0:
-        return 0.0
-    return max(0.0, min(1.0, math.log(U_cap / x) / denom))
-
-
-def automation_frontier_C(C_effective: float, params: SimParams) -> float:
-    T0_E, gamma_E = hz.calibrate_compute_space(
-        T0_months=params.T0_months,
-        gamma_time=params.gamma_time,
-        r0=params.r0,
-        r1=params.r1,
-    )
-    return hz.A_of_E_CS(
-        C_effective,
-        E_p=hz.E_p_default,
-        H_today=params.H_today,
-        H_100=params.H_100,
-        H_mode=params.H_mode,
-        kappa=params.kappa,
-        T0_months=params.T0_months,
-        gamma_time=params.gamma_time,
-        r0=params.r0,
-        r1=params.r1,
-        T0_E=T0_E,
-        gamma_E=gamma_E,
-    )
-
-
-def efficiency_from_percentile(p: float, params: SimParams) -> float:
-    iota = rt.iota_of_percentile(
-        p,
-        tau_per_E=params.tau_per_E,
-        H_today=params.H_today,
-        H_100=params.H_100,
-        H_mode=params.H_mode,
-        kappa=params.kappa,
-        E_p=hz.E_p_default,
-        T0_months=params.T0_months,
-        gamma_time=params.gamma_time,
-        r0=params.r0,
-        r1=params.r1,
-        a_ff=params.a_ff,
-        a_att=params.a_att,
-        L=params.L_ctx,
-        L0=params.L0_ctx,
-        theta=params.theta,
-        k=params.k_runtime,
-        f_act=params.f_act,
-        r_tps=params.r_tps,
-        u_fanout=params.u_fanout,
-        m_cot=params.m_cot,
-    )
-    return 1.0 / max(iota, 1e-30)
-
-
-def efficiency_RD_from_percentile(p: float, params: SimParams) -> float:
-    iota = rt.iota_of_percentile_RD(
-        p,
-        tau_per_E=params.tau_per_E,
-        H_today=params.H_today,
-        H_100=params.H_100,
-        H_mode=hz.H_mode_RD_default,
-        kappa=hz.kappa_RD_default,
-        E_p=hz.E_p_default,
-        T0_months=params.T0_months,
-        gamma_time=params.gamma_time,
-        r0=params.r0,
-        r1=params.r1,
-        a_ff=params.a_ff,
-        a_att=params.a_att,
-        L=params.L_ctx,
-        L0=params.L0_ctx,
-        theta=params.theta,
-        k=params.k_runtime,
-        f_act=params.f_act,
-        r_tps=params.r_tps,
-        u_fanout=params.u_fanout,
-        m_cot=params.m_cot,
-    )
-    return 1.0 / max(iota, 1e-30)
-
-
-def ces_two_leg(x: float, y: float, alpha: float, rho: float) -> float:
-    x = max(0.0, x)
-    y = max(0.0, y)
-    alpha = min(max(alpha, 1e-9), 1.0 - 1e-9)
-    if abs(rho) < 1e-12:
-        return (x ** alpha) * (y ** (1.0 - alpha))
-    return (alpha * (x ** rho) + (1.0 - alpha) * (y ** rho)) ** (1.0 / rho)
-
-
-def ces_tasks_value(T_vec: np.ndarray, beta: np.ndarray, psi: float) -> float:
-    T_nonneg = np.maximum(0.0, T_vec)
-    beta = np.maximum(1e-15, beta)
-    if abs(psi) < 1e-12:
-        # limit psi -> 0: product of T_i^{beta_i} (normalized beta)
-        w = beta / np.sum(beta)
-        return float(np.prod(np.maximum(1e-12, T_nonneg) ** w))
-    S = float(np.sum(beta * (T_nonneg ** psi)))
-    return S ** (1.0 / psi)
-
-
-def allocate_cognitive(L_total: float,
-                       C_total: float,
-                       eta: np.ndarray,
-                       compute_allowed: np.ndarray,
-                       beta: np.ndarray,
-                       psi: float,
-                       labor_allowed: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    n = eta.shape[0]
-    L_total = max(0.0, L_total)
-    C_total = max(0.0, C_total)
-    beta = np.maximum(1e-15, beta)
-
-    # Labor-only allocation weights across tasks (respect mask)
-    if abs(psi - 1.0) < 1e-12:
-        w_L = beta.copy()
-    else:
-        w_L = beta ** (1.0 / (1.0 - psi))
-    if labor_allowed is None:
-        allowed_L = np.ones(n, dtype=float)
-    else:
-        allowed_L = labor_allowed.astype(float)
-    w_L = w_L * allowed_L
-    w_L_sum = float(np.sum(w_L))
-    if w_L_sum <= 0.0:
-        L_i = np.zeros(n)
-    else:
-        L_i = (L_total * w_L) / w_L_sum
-
-    # Compute-only allocation weights across allowed tasks
-    allowed = compute_allowed.astype(float)
-    if abs(psi - 1.0) < 1e-12:
-        w_C_raw = beta * eta
-    else:
-        w_C_raw = (beta * eta) ** (1.0 / (1.0 - psi))
-    w_C = w_C_raw * allowed
-    denom = float(np.sum(w_C / np.maximum(1e-30, eta)))
-    if denom <= 0.0 or C_total <= 0.0:
-        C_i = np.zeros(n)
-    else:
-        s_C = C_total / denom
-        C_i = (s_C * w_C) / np.maximum(1e-30, eta)
-
-    T_i = L_i + eta * C_i
-    return L_i, C_i, T_i
-
-
-# ---------------------------------------------
-# Initialization
-# ---------------------------------------------
-
-def initialize_state(params: SimParams) -> SimState:
-    delay = DelayBuffer(params.d_H, params.dt, params.H0)
-    logits = dataclasses.replace(params.logits0)  # shallow copy
-    C_eff = params.S0 * params.Q0
-    A0 = automation_frontier_C(C_eff, params)
-    # initialize last allocations to zeros and full rehire mask
-    zero_alloc = np.zeros(params.num_tasks, dtype=float)
-    last_L_alloc = {"G": zero_alloc.copy(), "S": zero_alloc.copy(), "H": zero_alloc.copy()}
-    rehire_mask = np.ones(params.num_tasks, dtype=float)
-    return SimState(
-        t_index=0,
-        time_years=0.0,
-        K=params.K0,
-        Q=params.Q0,
-        S=params.S0,
-        H=params.H0,
-        C_T=params.C_T0,
-        L=params.L0,
-        TFP=params.TFP0,
-        Q_H=params.Q_H0,
-        Q_S=params.Q_S0,
-        U=params.U0,
-        mean_unemp_duration=0.0,
-        logits=logits,
-        A_frontier=A0,
-        frac_auto_prev=A0,
-        H_delay=delay,
-        last_L_alloc=last_L_alloc,
-        rehire_mask=rehire_mask,
-        Y0_raw=None, # Initialize Y0_raw to None
-    )
-
-
-# ---------------------------------------------
-# One period step
-# ---------------------------------------------
-
-def step(state: SimState, nudges: Nudges, params: SimParams) -> Tuple[SimState, Dict[str, float]]:
-    dt = params.dt
-
-    # Shares from logits
-    comp_buckets = compute_buckets(params.include_hw_inference)
-    F_Y = softmax_from_logits(state.logits.b_Y, GOODS_BUCKETS)
-    F_C = softmax_from_logits(state.logits.b_C, comp_buckets)
-    F_L = softmax_from_logits(state.logits.b_L, LABOR_BUCKETS)
-    F_K = softmax_from_logits(state.logits.b_K, CAPITAL_BUCKETS)
-
-    # Effective compute and automation frontier
-    C_eff = state.S * state.Q
-    A_t = automation_frontier_C(C_eff, params)
-
-    # Resource levels
-    L_avail = max(0.0, state.L - state.U)
-    L_G = F_L.get("G", 0.0) * L_avail
-    L_S = F_L.get("S", 0.0) * L_avail
-    L_H = F_L.get("H", 0.0) * L_avail
-
-    K_G = F_K.get("G", 0.0) * state.K
-    K_H = F_K.get("H", 0.0) * state.K
-
-    C_G = F_C.get("G", 0.0) * C_eff
-    C_T_flow = F_C.get("T", 0.0) * C_eff
-    C_S_alloc = F_C.get("S", 0.0) * C_eff
-    C_expS = F_C.get("expS", 0.0) * C_eff
-    C_H_alloc = F_C.get("H", 0.0) * C_eff if params.include_hw_inference else 0.0
-
-    # Percentile grid and efficiencies
-    p_grid = np.linspace(0.0, 1.0, params.num_tasks)
-    eta_G = np.array([efficiency_from_percentile(p, params) for p in p_grid], dtype=float)
-    eta_S = np.array([efficiency_RD_from_percentile(p, params) for p in p_grid], dtype=float)
-    eta_H = np.array([efficiency_RD_from_percentile(p, params) for p in p_grid], dtype=float)
-
-    # Compute allowed masks
-    compute_allowed_G = (p_grid <= A_t).astype(float)
-    compute_allowed_S = np.ones_like(p_grid)
-    compute_allowed_H = np.ones_like(p_grid) if params.include_hw_inference else np.zeros_like(p_grid)
-
-    # Permanent automation rehire mask update for goods labor
-    rehire_mask_next = state.rehire_mask.copy()
-    if params.permanent_auto:
-        automated_now = (p_grid <= A_t)
-        rehire_mask_next[automated_now] = 0.0
-
-    # Task weights (uniform)
-    beta_tasks = np.ones(params.num_tasks, dtype=float) / float(params.num_tasks)
-
-    # Intraperiod allocations: Goods (respect labor rehire mask)
-    L_G_i, C_G_i, T_G_i = allocate_cognitive(L_G, C_G, eta_G, compute_allowed_G, beta_tasks, params.psi_G, labor_allowed=rehire_mask_next)
-    C_G_cog = ces_tasks_value(T_G_i, beta_tasks, params.psi_G)
-    Y_raw = state.TFP * ces_two_leg(K_G, C_G_cog, params.alpha_G, params.rho_G)
-
-    # Initialize Y0 baseline if unset
-    Y0_raw = state.Y0_raw if state.Y0_raw is not None else (Y_raw if state.t_index == 0 else Y_raw)
-    Y_norm = Y_raw / max(1e-30, Y0_raw)
-
-    # Software R&D
-    L_S_i, C_S_i, T_S_i = allocate_cognitive(L_S, C_S_alloc, eta_S, compute_allowed_S, beta_tasks, params.psi_R)
-    C_S_cog = ces_tasks_value(T_S_i, beta_tasks, params.psi_R)
-    E_S = (C_expS ** params.xi_exp) if params.xi_exp != 1.0 else C_expS
-    R_S = state.TFP * ces_two_leg(E_S, C_S_cog, params.alpha_S, params.rho_S)
-
-    # Hardware R&D (always included; compute leg may be zero if not enabled)
-    L_H_i, C_H_i, T_H_i = allocate_cognitive(L_H, C_H_alloc, eta_H, compute_allowed_H, beta_tasks, params.psi_H)
-    C_H_cog = ces_tasks_value(T_H_i, beta_tasks, params.psi_H)
-    R_H = state.TFP * ces_two_leg(K_H, C_H_cog, params.alpha_H, params.rho_H)
-
-    # Goods budget-derived investments (use raw Y for real flows)
-    I_Q = F_Y["Q"] * Y_raw
-    I_K = F_Y["K"] * Y_raw
-
-    # Efficiency penalties and growth rates
-    P_H = penalty_to_ceiling(state.H, params.U_H_cap, params.H0)
-    P_S = penalty_to_ceiling(state.S, params.U_S_cap, params.S0)
-
-    # Knowledge growth mapping
-    g_Q_S = params.phi_QS * (max(0.0, R_S) ** params.chi_QS)
-    g_Q_H = params.phi_QH * (max(0.0, R_H) ** params.chi_QH)
-
-    g_H = params.r_H * P_H * g_Q_H
-    g_S = params.r_S * P_S * g_Q_S
-
-    # Update efficiencies
-    H_next = state.H * math.exp(g_H * dt)
-    S_next = state.S * math.exp(g_S * dt)
-
-    # Hardware deployment delay: Q uses H(t - d_H)
-    state.H_delay.push(H_next)
-    H_deployed = state.H_delay.read()
-
-    # Update Q and K
-    Q_next = state.Q + dt * (I_Q * H_deployed - params.delta_Q * state.Q)
-    K_next = state.K + dt * (I_K - params.delta_K * state.K)
-
-    # Update training stock
-    C_T_next = state.C_T + dt * C_T_flow
-
-    # Update labor force and TFP
-    L_next = state.L * math.exp(params.g_L * dt)
-    TFP_next = state.TFP * math.exp(params.g_TFP * dt)
-
-    # Unemployment dynamics
-    frac_auto_c = A_t
-    delta_auto = frac_auto_c - state.frac_auto_prev
-    disp_frac = 1.0 / (1.0 + math.exp(-params.disp_k1 * (delta_auto - params.disp_k2)))
-
-    # Freed labor from task reallocations
-    freed_G = float(np.sum(np.maximum(0.0, state.last_L_alloc["G"] - L_G_i)))
-    freed_S = float(np.sum(np.maximum(0.0, state.last_L_alloc["S"] - L_S_i)))
-    freed_H = float(np.sum(np.maximum(0.0, state.last_L_alloc["H"] - L_H_i)))
-    freed_total = freed_G + freed_S + freed_H
-
-    displaced = disp_frac * freed_total
-    redeployed = params.redeploy_frac * displaced
-
-    entrants = max(0.0, L_next - state.L) if params.entrants_to_U else 0.0
-
-    # Scarring hazard using mean duration proxy (per-year hazard)
-    h_find = params.h0_find * math.exp(-params.scar_lambda * state.mean_unemp_duration)
-    hires_flow = dt * h_find * state.U
-
-    U_flow = -hires_flow + (displaced - redeployed) + entrants
-    U_next = max(0.0, state.U + U_flow)
-
-    # Update mean unemployment duration: survivors age by dt, new inflow has 0 duration
-    survivors = max(0.0, state.U - hires_flow)
-    if U_next > 1e-12:
-        d_next = ((survivors) * (state.mean_unemp_duration + dt)) / U_next
-    else:
-        d_next = 0.0
-
-    # Update knowledge stocks (exponential growth by g_Q_*)
-    Q_S_next = state.Q_S * math.exp(g_Q_S * dt)
-    Q_H_next = state.Q_H * math.exp(g_Q_H * dt)
-
-    # Update logits via trends + nudges
-    b_Y_next = update_logits(state.logits.b_Y, params.drifts.g0_Y, nudges.u_Y, dt, params.u_max_abs)
-    b_C_next = update_logits(state.logits.b_C, params.drifts.g0_C, nudges.u_C, dt, params.u_max_abs)
-    b_L_next = update_logits(state.logits.b_L, params.drifts.g0_L, nudges.u_L, dt, params.u_max_abs)
-    b_K_next = update_logits(state.logits.b_K, params.drifts.g0_K, nudges.u_K, dt, params.u_max_abs)
-
-    next_logits = ShareLogits(b_Y=b_Y_next, b_C=b_C_next, b_L=b_L_next, b_K=b_K_next)
-
-    # Compute per-capita consumption and utility contribution
-    C_goods_raw = F_Y["C"] * Y_raw
-    C_goods_norm = F_Y["C"] * Y_norm
-    pop_divisor = (state.L - state.U) if params.consumption_workers_only else state.L
-    c_pc_norm = C_goods_norm / max(1e-12, pop_divisor)
-
-    if params.crra_eta == 1.0:
-        per_period_utility = math.log(max(1e-12, c_pc_norm))
-    else:
-        per_period_utility = (c_pc_norm ** (1.0 - params.crra_eta) - 1.0) / (1.0 - params.crra_eta)
-
-    u_rate = state.U / max(1e-12, state.L)
-    per_period_obj = per_period_utility - params.lambda_U * (u_rate ** 2)
-
-    diagnostics = {
-        "Y_raw": Y_raw,
-        "Y_norm": Y_norm,
-        "C_goods_raw": C_goods_raw,
-        "C_goods_norm": C_goods_norm,
-        "I_Q": I_Q,
-        "I_K": I_K,
-        "C": C_eff,
-        "C_G": C_G,
-        "C_T_flow": C_T_flow,
-        "C_S": C_S_alloc,
-        "C_expS": C_expS,
-        "C_H": C_H_alloc,
-        "A": A_t,
-        "u_rate": u_rate,
-        "U": state.U,
-        "hires": hires_flow,
-        "displaced": displaced,
-        "freed_total": freed_total,
-        "entrants": entrants,
-        "utility": per_period_utility,
-        "objective": per_period_obj,
-        "H_deployed": H_deployed,
-        "g_H": g_H,
-        "g_S": g_S,
-        "R_S": R_S,
-        "R_H": R_H,
-        "C_G_cog": C_G_cog,
-        "C_S_cog": C_S_cog,
-        "C_H_cog": C_H_cog,
-        "F_Y_C": F_Y["C"],
-        "F_Y_Q": F_Y["Q"],
-        "F_Y_K": F_Y["K"],
+class EconomicState:
+    def __init__(self, params):
+        self.p = params
+        
+        self.Q = params['initial_hardware_production']
+        self.S = params['initial_software']
+        self.H = 1.0
+        self.K = params['initial_capital']
+        self.L = params['initial_population']
+        self.TFP_goods = params['initial_tfp_goods']
+        self.TFP_rnd = params['initial_tfp_rnd']
+        self.U = 0.0
+        
+        self.T = params['initial_biggest_training_run']
+        
+        p_lambda = params['rnd_parallelization_penalty']
+        I_H_0 = self.compute_initial_rnd_input_hardware()
+        I_S_0 = self.compute_initial_rnd_input_software()
+        self.Q_H = (I_H_0 ** p_lambda) / (params['ratio_initial_to_cumulative_input_hardware_rnd'] * p_lambda)
+        self.Q_S = (I_S_0 ** p_lambda) / (params['ratio_initial_to_cumulative_input_software_rnd'] * p_lambda)
+        
+        self.b_C_T = math.log(params['initial_frac_compute_training'])
+        self.b_C_S = math.log(params['initial_frac_compute_software_rnd'])
+        self.b_C_H = math.log(params['initial_frac_compute_hardware_rnd'])
+        self.b_C_exp = math.log(params['initial_frac_compute_experiments'])
+        self.b_F_C = math.log(params['initial_frac_gwp_compute'])
+        
+        self.b_L_S = math.log(params['initial_frac_labour_software_rnd'])
+        self.b_L_H = math.log(params['initial_frac_labour_hardware_rnd'])
+        
+        self.b_K_H = math.log(params['initial_frac_capital_hardware_rnd'])
+        
+        self.hardware_history = deque(maxlen=int(params['hardware_delay'] / params['time_step_years']) + 2)
+        for _ in range(len(self.hardware_history) or 1):
+            self.hardware_history.append(self.H)
+        
+        self.n_tasks_G = params['n_labour_tasks']
+        self.n_tasks_R = params['n_labour_tasks_rnd']
+        
+        self.alpha_G = None
+        self.alpha_H = None
+        self.alpha_S = None
+        self.beta_G_0 = None
+        self.beta_G_1 = None
+        self.beta_R_0 = None
+        self.beta_R_1 = None
+        
+        self.calibrate_production_weights()
+        
+        self.tau_G_grid = self.build_task_thresholds('goods')
+        self.tau_R_grid = self.build_task_thresholds('rnd')
+        self.eta_G_grid = self.build_runtime_efficiencies('goods')
+        self.eta_R_grid = self.build_runtime_efficiencies('rnd')
+        
+        self.L_alloc_G_prev = np.zeros(self.n_tasks_G)
+        self.L_alloc_R_prev = np.zeros(self.n_tasks_R)
+        self.A_frac_G_prev = self.get_automation_fraction_goods()
+        
+    def compute_initial_rnd_input_hardware(self):
+        F_K_H = self.p['initial_frac_capital_hardware_rnd']
+        F_L_H = self.p['initial_frac_labour_hardware_rnd']
+        K_H = F_K_H * self.K
+        L_H = F_L_H * self.L
+        alpha_H_guess = 0.5
+        rho_H = self.p['capital_substitution_goods']
+        return (alpha_H_guess * K_H**rho_H + (1 - alpha_H_guess) * L_H**rho_H)**(1.0/rho_H)
+    
+    def compute_initial_rnd_input_software(self):
+        F_L_S = self.p['initial_frac_labour_software_rnd']
+        F_C_exp = self.p['initial_frac_compute_experiments']
+        L_S = F_L_S * self.L
+        Q_exp = F_C_exp * self.Q
+        alpha_S_guess = 0.5
+        rho_S = self.p['capital_substitution_goods']
+        zeta = self.p['research_experiments_substitution_software']
+        return (alpha_S_guess * Q_exp**(zeta*rho_S) + (1 - alpha_S_guess) * L_S**rho_S)**(1.0/rho_S)
+    
+    def calibrate_production_weights(self):
+        rho_G = self.p['capital_substitution_goods']
+        psi_G = self.p['labour_substitution_goods']
+        
+        K_share = self.p['capital_share_of_gwp']
+        L_share = self.p['labour_share_of_gwp']
+        C_share = self.p['compute_share_of_gwp']
+        
+        Cog_share = L_share + C_share
+        
+        K_G_init = 0.99 * self.K
+        L_G_init = 0.999 * self.L
+        C_G_0_init = 0.001 * self.S * self.Q
+        
+        CogC_G_init = (L_G_init**psi_G + 0.01 * C_G_0_init**psi_G)**(1.0/psi_G)
+        
+        ratio_K_Cog = K_share / Cog_share
+        self.alpha_G = ratio_K_Cog * (CogC_G_init / K_G_init)**rho_G / (1.0 + ratio_K_Cog * (CogC_G_init / K_G_init)**rho_G)
+        
+        ratio_C_L = C_share / L_share
+        self.beta_G_0 = ratio_C_L * (L_G_init / C_G_0_init)**psi_G / (1.0 + ratio_C_L * (L_G_init / C_G_0_init)**psi_G)
+        self.beta_G_1 = (1.0 - self.beta_G_0) / self.n_tasks_G
+        
+        self.alpha_H = 0.5
+        self.alpha_S = 0.5
+        self.beta_R_0 = 0.1
+        self.beta_R_1 = (1.0 - self.beta_R_0) / self.n_tasks_R
+        
+    def build_task_thresholds(self, sector='goods'):
+        p_grid = np.linspace(1.0 / (2.0 * self.n_tasks_G if sector == 'goods' else 2.0 * self.n_tasks_R),
+                             1.0 - 1.0 / (2.0 * self.n_tasks_G if sector == 'goods' else 2.0 * self.n_tasks_R),
+                             self.n_tasks_G if sector == 'goods' else self.n_tasks_R)
+        
+        thresholds = []
+        for p in p_grid:
+            if sector == 'goods':
+                tau = rt.tau_of_percentile(p, E_p=self.p['E_p'], H_today=self.p['H_today'],
+                                          H_100=self.p['H_100'], H_mode=self.p['H_mode'],
+                                          kappa=self.p['kappa'], r0=self.p['r0'], r1=self.p['r1'])
+            else:
+                tau = rt.tau_of_percentile_RD(p, E_p=self.p['E_p'], H_today=self.p['H_today'],
+                                             H_100=self.p['H_100'], H_mode=self.p['H_mode'],
+                                             kappa=self.p['kappa'], r0=self.p['r0'], r1=self.p['r1'])
+            thresholds.append(tau)
+        
+        return np.array(thresholds)
+    
+    def build_runtime_efficiencies(self, sector='goods'):
+        efficiencies = []
+        n_tasks = self.n_tasks_G if sector == 'goods' else self.n_tasks_R
+        tau_grid = self.tau_G_grid if sector == 'goods' else self.tau_R_grid
+        
+        for tau in tau_grid:
+            iota = rt.iota_runtime_fps(tau, r_tps=self.p['r_tps'], u_fanout=self.p['u_fanout'],
+                                       m_cot=self.p['m_cot'], a_ff=self.p['a_ff'], a_att=self.p['a_att'],
+                                       L=self.p['L_'], L0=self.p['L0'], theta=self.p['theta'],
+                                       k=self.p['k'], f_act=self.p['f_act'])
+            eta_bar = 1.0 / iota if iota > 0 else 1e-20
+            efficiencies.append(eta_bar)
+        
+        return np.array(efficiencies)
+    
+    def get_effective_compute(self):
+        return self.S * self.Q
+    
+    def get_automation_fraction_goods(self):
+        C = self.get_effective_compute()
+        return hz.A_of_E_CS(C, E_p=self.p['E_p'], H_today=self.p['H_today'],
+                           H_100=self.p['H_100'], H_mode=self.p['H_mode'],
+                           kappa=self.p['kappa'], A_today=self.p['A_today'],
+                           r0=self.p['r0'], r1=self.p['r1'])
+    
+    def get_automation_fraction_rnd(self):
+        C = self.get_effective_compute()
+        return hz.A_of_E_CS_RD(C, E_p=self.p['E_p'], H_today=self.p['H_today'],
+                              H_100=self.p['H_100'], H_mode=self.p['H_mode'],
+                              kappa=self.p['kappa'], A_today=self.p['A_today'],
+                              r0=self.p['r0'], r1=self.p['r1'])
+    
+    def get_automation_index_goods(self):
+        # We need to ensure automation doesn't exceed the number of tasks.
+        A_frac = self.get_automation_fraction_goods()
+        return min(self.n_tasks_G -1, int(A_frac * self.n_tasks_G))
+    
+    def get_automation_index_rnd(self):
+        # We need to ensure automation doesn't exceed the number of tasks.
+        A_frac = self.get_automation_fraction_rnd()
+        return min(self.n_tasks_R -1, int(A_frac * self.n_tasks_R))
+    
+    def apply_training_inference_tradeoff(self, eta_bar, tau_task):
+        delta = self.p['runtime_training_tradeoff']
+        if tau_task <= 0 or self.T <= 0:
+            return eta_bar
+        ratio = self.T / tau_task
+        return eta_bar * (ratio ** delta) if ratio > 1.0 else eta_bar
+
+def compute_ces_aggregator(inputs, betas, psi):
+    if abs(psi) < 1e-10:
+        return np.prod([x**beta for x, beta in zip(inputs, betas)])
+    total = sum(beta * (x**psi) for x, beta in zip(inputs, betas))
+    return total**(1.0/psi) if total > 0 else 1e-20
+
+def compute_gwp(state):
+    fracs = get_allocation_fractions(state)
+    
+    K_G = fracs['F_K_G'] * state.K
+    L_G_avail = (state.L - state.U) * fracs['F_L_G']
+    C_eff = state.get_effective_compute()
+    C_G_total = fracs['F_C_G'] * C_eff
+    
+    A_idx_G = state.get_automation_index_goods()
+    
+    L_alloc, C_alloc = allocate_intraperiod(state, L_G_avail, C_G_total, A_idx_G, 'goods')
+    
+    T_inputs = [state.beta_G_0 * C_alloc[0]**state.p['labour_substitution_goods']]
+    for i in range(state.n_tasks_G):
+        eta_eff = state.apply_training_inference_tradeoff(state.eta_G_grid[i], state.tau_G_grid[i])
+        T_i = L_alloc[i] + eta_eff * C_alloc[i+1]
+        T_inputs.append(state.beta_G_1 * T_i**state.p['labour_substitution_goods'])
+    
+    CogC_G = (sum(T_inputs))**(1.0/state.p['labour_substitution_goods'])
+    
+    rho_G = state.p['capital_substitution_goods']
+    gwp = state.TFP_goods * (state.alpha_G * K_G**rho_G + (1 - state.alpha_G) * CogC_G**rho_G)**(1.0/rho_G)
+    
+    return max(gwp, 1e-10)
+
+def compute_rnd_output_hardware(state):
+    fracs = get_allocation_fractions(state)
+    
+    K_H = fracs['F_K_H'] * state.K
+    L_H_avail = (state.L - state.U) * fracs['F_L_H']
+    C_eff = state.get_effective_compute()
+    C_H_total = fracs['F_C_H'] * C_eff
+    
+    A_idx_R = state.get_automation_index_rnd()
+    
+    L_alloc, C_alloc = allocate_intraperiod(state, L_H_avail, C_H_total, A_idx_R, 'rnd')
+    
+    T_inputs = [state.beta_R_0 * C_alloc[0]**state.p['labour_substitution_rnd']]
+    for i in range(state.n_tasks_R):
+        eta_eff = state.apply_training_inference_tradeoff(state.eta_R_grid[i], state.tau_R_grid[i])
+        T_i = L_alloc[i] + eta_eff * C_alloc[i+1]
+        T_inputs.append(state.beta_R_1 * T_i**state.p['labour_substitution_rnd'])
+    
+    CogC_H = (sum(T_inputs))**(1.0/state.p['labour_substitution_rnd'])
+    
+    rho_H = state.p['capital_substitution_goods']
+    R_H = state.TFP_rnd * (state.alpha_H * K_H**rho_H + (1 - state.alpha_H) * CogC_H**rho_H)**(1.0/rho_H)
+    
+    return max(R_H, 1e-20)
+
+def compute_rnd_output_software(state):
+    fracs = get_allocation_fractions(state)
+    
+    F_C_exp = fracs['F_C_exp']
+    Q_exp = F_C_exp * state.Q
+    
+    L_S_avail = (state.L - state.U) * fracs['F_L_S']
+    C_eff = state.get_effective_compute()
+    C_S_total = fracs['F_C_S'] * C_eff
+    
+    A_idx_R = state.get_automation_index_rnd()
+    
+    L_alloc, C_alloc = allocate_intraperiod(state, L_S_avail, C_S_total, A_idx_R, 'rnd')
+    
+    T_inputs = [state.beta_R_0 * C_alloc[0]**state.p['labour_substitution_rnd']]
+    for i in range(state.n_tasks_R):
+        eta_eff = state.apply_training_inference_tradeoff(state.eta_R_grid[i], state.tau_R_grid[i])
+        T_i = L_alloc[i] + eta_eff * C_alloc[i+1]
+        T_inputs.append(state.beta_R_1 * T_i**state.p['labour_substitution_rnd'])
+    
+    CogC_S = (sum(T_inputs))**(1.0/state.p['labour_substitution_rnd'])
+    
+    rho_S = state.p['capital_substitution_goods']
+    zeta = state.p['research_experiments_substitution_software']
+    R_S = state.TFP_rnd * (state.alpha_S * Q_exp**(zeta*rho_S) + (1 - state.alpha_S) * CogC_S**rho_S)**(1.0/rho_S)
+    
+    return max(R_S, 1e-20)
+
+def allocate_intraperiod(state, L_total, C_total, A_idx, sector='goods'):
+    n_tasks = state.n_tasks_G if sector == 'goods' else state.n_tasks_R
+    psi = state.p['labour_substitution_goods'] if sector == 'goods' else state.p['labour_substitution_rnd']
+    eta_grid = state.eta_G_grid if sector == 'goods' else state.eta_R_grid
+    tau_grid = state.tau_G_grid if sector == 'goods' else state.tau_R_grid
+    beta_1 = state.beta_G_1 if sector == 'goods' else state.beta_R_1
+
+    def objective(x):
+        L_alloc = x[:n_tasks]
+        C_alloc_tasks = x[n_tasks:]
+        
+        total_output = 0
+        for i in range(n_tasks):
+            eta_eff = state.apply_training_inference_tradeoff(eta_grid[i], tau_grid[i])
+            T_i = L_alloc[i] + eta_eff * C_alloc_tasks[i]
+            if T_i > 0:
+                total_output += beta_1 * (T_i ** psi)
+        return -total_output
+
+    x0 = np.concatenate([
+        np.full(n_tasks, L_total / n_tasks if n_tasks > 0 else 0),
+        np.full(n_tasks, C_total / n_tasks if n_tasks > 0 else 0)
+    ])
+
+    bounds = [(0, L_total) for _ in range(n_tasks)] + [(0, C_total) for _ in range(n_tasks)]
+
+    cons = [
+        {'type': 'eq', 'fun': lambda x: np.sum(x[:n_tasks]) - L_total},
+        {'type': 'eq', 'fun': lambda x: np.sum(x[n_tasks:]) - C_total}
+    ]
+
+    res = minimize(objective, x0, method='SLSQP', bounds=bounds, constraints=cons, options={'maxiter': 50})
+
+    L_alloc_opt = res.x[:n_tasks]
+    C_alloc_tasks_opt = res.x[n_tasks:]
+    
+    C_alloc_final = np.zeros(n_tasks + 1)
+    C_alloc_final[1:] = C_alloc_tasks_opt
+    
+    return L_alloc_opt, C_alloc_final
+
+def get_allocation_fractions(state):
+    # Effective Compute Allocation
+    b_C_logits = np.array([
+        state.b_C_T, 
+        state.b_C_S, 
+        state.b_C_H, 
+        state.b_C_exp, 
+        0.0
+    ])
+    e_b_C = np.exp(b_C_logits - np.max(b_C_logits))
+    norm_C = np.sum(e_b_C)
+    F_C_T, F_C_S, F_C_H, F_C_exp, F_C_G = e_b_C / norm_C
+
+    # Labor Allocation
+    b_L_logits = np.array([state.b_L_S, state.b_L_H, 0.0])
+    e_b_L = np.exp(b_L_logits - np.max(b_L_logits))
+    norm_L = np.sum(e_b_L)
+    F_L_S, F_L_H, F_L_G = e_b_L / norm_L
+    
+    # Capital Allocation
+    b_K_logits = np.array([state.b_K_H, 0.0])
+    e_b_K = np.exp(b_K_logits - np.max(b_K_logits))
+    norm_K = np.sum(e_b_K)
+    F_K_H, F_K_G = e_b_K / norm_K
+
+    F_C = np.exp(state.b_F_C)
+
+    return {
+        'F_C_T': F_C_T, 'F_C_S': F_C_S, 'F_C_H': F_C_H, 'F_C_G': F_C_G, 'F_C_exp': F_C_exp,
+        'F_L_S': F_L_S, 'F_L_H': F_L_H, 'F_L_G': F_L_G,
+        'F_K_H': F_K_H, 'F_K_G': F_K_G,
+        'F_C': F_C
     }
 
-    next_state = SimState(
-        t_index=state.t_index + 1,
-        time_years=state.time_years + dt,
-        K=K_next,
-        Q=Q_next,
-        S=S_next,
-        H=H_next,
-        C_T=C_T_next,
-        L=L_next,
-        TFP=TFP_next,
-        Q_H=Q_H_next,
-        Q_S=Q_S_next,
-        U=U_next,
-        mean_unemp_duration=d_next,
-        logits=next_logits,
-        A_frontier=A_t,
-        frac_auto_prev=frac_auto_c,
-        H_delay=state.H_delay,
-        last_L_alloc={"G": L_G_i, "S": L_S_i, "H": L_H_i},
-        rehire_mask=rehire_mask_next,
-        Y0_raw=Y0_raw,
-    )
-
-    return next_state, diagnostics
-
-
-# ---------------------------------------------
-# Example nudges factory (zeros)
-# ---------------------------------------------
-
-def zero_nudges(params: SimParams) -> Nudges:
-    comp_buckets = compute_buckets(params.include_hw_inference)
-    return Nudges(
-        u_Y={z: 0.0 for z in GOODS_BUCKETS},
-        u_C={z: 0.0 for z in comp_buckets},
-        u_L={z: 0.0 for z in LABOR_BUCKETS},
-        u_K={z: 0.0 for z in CAPITAL_BUCKETS},
-    )
-
-
-# ---------------------------------------------
-# Simulation loop
-# ---------------------------------------------
-
-def run_simulation(params: SimParams,
-                   nudges_sequence: Optional[List[Nudges]] = None) -> Tuple[List[SimState], Dict[str, np.ndarray]]:
-    state = initialize_state(params)
-    states: List[SimState] = [state]
-    if nudges_sequence is None:
-        z = zero_nudges(params)
-        nudges_sequence = [z for _ in range(params.T_steps)]
-
-    # Histories
-    T = params.T_steps
-    times = np.zeros(T + 1)
-    Y_hist = np.zeros(T + 1)
-    U_hist = np.zeros(T + 1)
-    A_hist = np.zeros(T + 1)
-    C_hist = np.zeros(T + 1)
-    obj_hist = np.zeros(T + 1)
-    disc_weights = np.zeros(T + 1)
-
-    times[0] = state.time_years
-    Y_hist[0] = 1.0 # Set initial Y history to 1.0
-    U_hist[0] = state.U
-    A_hist[0] = state.A_frontier
-    C_hist[0] = state.S * state.Q
-    obj_hist[0] = 0.0
-    disc_weights[0] = 1.0
-
-    discounted_objective = 0.0
-
-    for t in range(T):
-        nud = nudges_sequence[t]
-        next_state, diag = step(state, nud, params)
-
-        # Discount weight exp(-(beta - g_L) * t)
-        w = math.exp(-(params.beta_discount - params.g_L) * next_state.time_years)
-        discounted_objective += w * diag["objective"]
-
-        times[t + 1] = next_state.time_years
-        Y_hist[t + 1] = diag["Y_norm"] # Read Y_norm from diagnostics
-        U_hist[t + 1] = next_state.U
-        A_hist[t + 1] = next_state.A_frontier
-        C_hist[t + 1] = next_state.S * next_state.Q
-        obj_hist[t + 1] = discounted_objective
-        disc_weights[t + 1] = w
-
-        states.append(next_state)
-        state = next_state
-
-    history = {
-        "time": times,
-        "Y": Y_hist,
-        "U": U_hist,
-        "A": A_hist,
-        "C": C_hist,
-        "disc_weight": disc_weights,
-        "obj_cum": obj_hist,
+def compute_derivatives(state, dt):
+    p = state.p
+    
+    gwp = compute_gwp(state)
+    R_H = compute_rnd_output_hardware(state)
+    R_S = compute_rnd_output_software(state)
+    
+    fracs = get_allocation_fractions(state)
+    
+    dL = p['labour_growth'] * state.L
+    dTFP_goods = p['tfp_growth'] * state.TFP_goods
+    dTFP_rnd = p['tfp_growth'] * state.TFP_rnd
+    
+    dK = p['investment_rate'] * gwp - p['capital_depreciation'] * state.K
+    
+    H_delayed = state.hardware_history[0] if len(state.hardware_history) > 0 else state.H
+    dQ = fracs['F_C'] * gwp * H_delayed - p['compute_depreciation'] * state.Q
+    
+    p_lambda = p['rnd_parallelization_penalty']
+    dQ_H = (R_H ** p_lambda)
+    dQ_S = (R_S ** p_lambda)
+    
+    r_H = p['hardware_returns']
+    r_S = p['software_returns']
+    
+    U_H = p['hardware_performance_ceiling']
+    U_S = p['software_ceiling']
+    H_0 = 1.0
+    S_0 = p['initial_software']
+    
+    P_H = math.log(U_H / state.H) / math.log(U_H / H_0) if state.H < U_H else 1e-10
+    P_S = math.log(U_S / state.S) / math.log(U_S / S_0) if state.S < U_S else 1e-10
+    
+    g_Q_H = dQ_H / state.Q_H if state.Q_H > 0 else 0
+    g_Q_S = dQ_S / state.Q_S if state.Q_S > 0 else 0
+    
+    g_H = r_H * P_H * g_Q_H
+    g_S = r_S * P_S * g_Q_S
+    
+    dH = g_H * state.H
+    dS = g_S * state.S
+    
+    C_eff = state.get_effective_compute()
+    dT = fracs['F_C_T'] * C_eff
+    
+    db_C_T = (math.log(p['base_growth_frac_compute_training']) / dt)
+    db_C_S = (math.log(p['base_growth_frac_compute_software_rnd']) / dt)
+    db_C_H = (math.log(p['base_growth_frac_compute_hardware_rnd']) / dt)
+    db_C_exp = (math.log(p['base_growth_frac_compute_experiments']) / dt)
+    db_F_C = (math.log(p['base_growth_frac_gwp_compute']) / dt)
+    db_L_S = (math.log(p['base_growth_frac_labour_software_rnd']) / dt)
+    db_L_H = (math.log(p['base_growth_frac_labour_hardware_rnd']) / dt)
+    db_K_H = (math.log(p['base_growth_frac_capital_hardware_rnd']) / dt)
+    
+    A_G_current = state.get_automation_fraction_goods()
+    displaced = compute_displacement(state, A_G_current)
+    redeployed = p['redeployment_rate'] * displaced
+    h_t = p['job_finding_base_rate'] * math.exp(-p['scarring_lambda'] * (state.U / max(state.L, 1)))
+    hires = h_t * state.U
+    
+    new_entrants = state.L * p['labour_growth'] * dt
+    dU = max(0, displaced - redeployed - hires) + new_entrants
+    
+    return {
+        'dQ': dQ, 'dS': dS, 'dH': dH, 'dK': dK, 'dL': dL,
+        'dTFP_goods': dTFP_goods, 'dTFP_rnd': dTFP_rnd,
+        'dU': dU, 'dQ_H': dQ_H, 'dQ_S': dQ_S, 'dT': dT,
+        'db_C_T': db_C_T, 'db_C_S': db_C_S, 'db_C_H': db_C_H,
+        'db_C_exp': db_C_exp, 'db_F_C': db_F_C,
+        'db_L_S': db_L_S, 'db_L_H': db_L_H, 'db_K_H': db_K_H,
+        'gwp': gwp
     }
-    return states, history
+
+def compute_displacement(state, A_current):
+    p = state.p
+    
+    freed_G = np.sum(np.maximum(0, state.L_alloc_G_prev - state.L_alloc_G))
+    freed_R = np.sum(np.maximum(0, state.L_alloc_R_prev - state.L_alloc_R))
+    freed_total = freed_G + freed_R
+    
+    delta_auto = A_current - state.A_frac_G_prev
+    k1 = p['displacement_k_unemployment']
+    k2 = p['displacement_mid_unemployment']
+    disp_frac = 1.0 / (1.0 + math.exp(-k1 * (delta_auto - k2)))
+    
+    return disp_frac * freed_total
+
+def step_simulation(state, dt):
+    fracs = get_allocation_fractions(state)
+    
+    L_G_avail = (state.L - state.U) * fracs['F_L_G']
+    C_G_total = state.get_effective_compute() * fracs['F_C_G']
+    A_idx_G = state.get_automation_index_goods()
+    state.L_alloc_G, _ = allocate_intraperiod(state, L_G_avail, C_G_total, A_idx_G, 'goods')
+    
+    L_R_avail = (state.L - state.U) * (fracs['F_L_H'] + fracs['F_L_S'])
+    C_R_total = state.get_effective_compute() * (fracs['F_C_H'] + fracs['F_C_S'])
+    A_idx_R = state.get_automation_index_rnd()
+    state.L_alloc_R, _ = allocate_intraperiod(state, L_R_avail, C_R_total, A_idx_R, 'rnd')
+
+    derivs = compute_derivatives(state, dt)
+    
+    state.Q += derivs['dQ'] * dt
+    state.S += derivs['dS'] * dt
+    state.H += derivs['dH'] * dt
+    state.K += derivs['dK'] * dt
+    state.L += derivs['dL'] * dt
+    state.TFP_goods += derivs['dTFP_goods'] * dt
+    state.TFP_rnd += derivs['dTFP_rnd'] * dt
+    state.U += derivs['dU'] * dt
+    state.Q_H += derivs['dQ_H'] * dt
+    state.Q_S += derivs['dQ_S'] * dt
+    state.T += derivs['dT'] * dt
+    
+    state.b_C_T += derivs['db_C_T'] * dt
+    state.b_C_S += derivs['db_C_S'] * dt
+    state.b_C_H += derivs['db_C_H'] * dt
+    state.b_C_exp += derivs['db_C_exp'] * dt
+    state.b_F_C += derivs['db_F_C'] * dt
+    state.b_L_S += derivs['db_L_S'] * dt
+    state.b_L_H += derivs['db_L_H'] * dt
+    state.b_K_H += derivs['db_K_H'] * dt
+    
+    state.Q = max(state.Q, 1e10)
+    state.S = max(state.S, 0.1)
+    state.H = max(state.H, 0.1)
+    state.K = max(state.K, 1e10)
+    state.L = max(state.L, 1e6)
+    state.U = max(0, min(state.U, state.L * 0.99))
+    state.T = max(state.T, 1e20)
+    
+    state.hardware_history.append(state.H)
+    
+    state.L_alloc_G_prev = state.L_alloc_G.copy()
+    state.L_alloc_R_prev = state.L_alloc_R.copy()
+    state.A_frac_G_prev = state.get_automation_fraction_goods()
+
+    return derivs['gwp']
+
+def run_simulation(params_file='params.json'):
+    import os
+    if not os.path.isabs(params_file):
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        params_file = os.path.join(script_dir, params_file)
+    
+    with open(params_file, 'r') as f:
+        params = json.load(f)
+    
+    state = EconomicState(params)
+    
+    t_0 = params['t_0']
+    t_cap = params['t_cap']
+    dt = params['time_step_years']
+    
+    n_steps = int((t_cap - t_0) / dt)
+    
+    times = []
+    gwps = []
+    largest_runs = []
+    unemployment_rates = []
+    automation_fracs = []
+    
+    t = t_0
+    for step in range(n_steps):
+        gwp = step_simulation(state, dt)
+        
+        times.append(t)
+        gwps.append(gwp)
+        largest_runs.append(state.T)
+        unemployment_rates.append(state.U / state.L if state.L > 0 else 0)
+        automation_fracs.append(state.get_automation_fraction_goods())
+        
+        t += dt
+        
+        if step % 10 == 0:
+            print(f"Year {t:.1f}: GWP={gwp:.2e}, Training={state.T:.2e}, Unemployment={unemployment_rates[-1]*100:.2f}%, Automation={automation_fracs[-1]*100:.2f}%")
+    
+    return {
+        'times': np.array(times),
+        'gwps': np.array(gwps),
+        'largest_runs': np.array(largest_runs),
+        'unemployment_rates': np.array(unemployment_rates),
+        'automation_fracs': np.array(automation_fracs)
+    }
+
+def plot_results(results):
+    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+    
+    ax = axes[0, 0]
+    ax.plot(results['times'], results['gwps'])
+    ax.set_xlabel('Year')
+    ax.set_ylabel('GWP ($)')
+    ax.set_title('Gross World Product')
+    ax.set_yscale('log')
+    ax.grid(True, alpha=0.3)
+    
+    ax = axes[0, 1]
+    ax.plot(results['times'], results['largest_runs'])
+    ax.set_xlabel('Year')
+    ax.set_ylabel('Training FLOP')
+    ax.set_title('Largest Training Run')
+    ax.set_yscale('log')
+    ax.grid(True, alpha=0.3)
+    
+    ax = axes[1, 0]
+    ax.plot(results['times'], results['unemployment_rates'] * 100)
+    ax.set_xlabel('Year')
+    ax.set_ylabel('Unemployment Rate (%)')
+    ax.set_title('Unemployment Rate')
+    ax.grid(True, alpha=0.3)
+    
+    ax = axes[1, 1]
+    ax.plot(results['times'], results['automation_fracs'] * 100)
+    ax.set_xlabel('Year')
+    ax.set_ylabel('Automation (%)')
+    ax.set_title('Economic Automation Fraction')
+    ax.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig('simulation_results.png', dpi=150)
+    plt.show()
+
+if __name__ == "__main__":
+    results = run_simulation('params.json')
+    plot_results(results) 
